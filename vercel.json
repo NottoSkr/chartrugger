@@ -2,5 +2,10 @@
   "framework": null,
   "buildCommand": "",
   "outputDirectory": "public",
-  "functions": { "api/stream.js": { "maxDuration": 300 } }
+  "functions": {
+    "api/stream.js": {
+      "maxDuration": 300
+    }
+  },
+  "cleanUrls": true
 }

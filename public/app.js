@@ -1,6 +1,7 @@
 import { buildRound, sha256Hex, show, TICK_MS, TICKS_PER_CANDLE as TPC, moonAt } from './engine.js';
 import * as sol from './chain.js';
 import { nameFor } from './names.js';
+import { BRANDS } from './brands.js';
 import { startLook, themeFor, mascot } from './look.js';
 
 const $ = (id) => document.getElementById(id);
@@ -15,6 +16,9 @@ const css = getComputedStyle(document.documentElement);
 const C = {};
 const readColors = () => { for (const k of ['bg', 'up', 'down', 'gold', 'rug', 'ink', 'dim', 'edge', 'card']) C[k] = css.getPropertyValue('--' + k).trim(); };
 readColors();
+
+const brand = BRANDS[document.documentElement.dataset.brand];
+const say = brand?.words ?? { crash: 'RUGGED', ended: 'Rugged. Next round soon', button: 'Rugged', after: 'Then it rugged.', late: 'Too late. It rugged first.' };
 
 // ---------- state ----------
 let pid = mem.get('pid');
@@ -81,7 +85,7 @@ async function call(path, body = {}) {
     });
   } catch { throw new Error('No connection. Check your signal and try again.'); }
   const d = await r.json().catch(() => ({ error: 'Server hiccup. Try again.' }));
-  if (!r.ok) throw new Error(d.error);
+  if (!r.ok) throw new Error(/rugged first/.test(d.error) ? say.late : d.error);
   me = d; mem.set('save', d.save);
   return d;
 }
@@ -101,6 +105,7 @@ function connect() {
     offset = d.now - Date.now();
     const fresh = round?.id !== d.id;
     if (fresh) { sold = null; lost = 0; crowd = { ...crowd, buys: 0, sells: [] }; disp = 1; rugT = 0; stamp(); }
+    if (fresh) hideBoom();
     if (now() < d.liveAt) seen.set(d.id, d.commit);
     const switched = !!round?.chain !== !!d.chain || (round === null && !d.chain);
     round = { ...d, end: null };
@@ -115,6 +120,7 @@ function connect() {
     offset = Math.max(offset, d.now - Date.now());
     const prev = round.prices.at(-1);
     round.prices[d.i] = d.p;
+    if (brand?.puffs && d.i % TPC === 0 && d.p > round.prices[d.i - TPC]) puffs.push({ i: d.i, t: performance.now(), s: Math.random() });
     if (d.i % 2 === 0) blip(180 + 160 * Math.log2(1 + d.p), d.p >= prev ? 'triangle' : 'sine');
   });
   on('end', (d) => {
@@ -124,11 +130,11 @@ function connect() {
     drawPast();
     const had = inRound();
     if (d.kind === 'rug') {
-      boom();
+      boom(); playBoom();
       if (!calm) { const m = document.querySelector('main'); m.classList.remove('shake'); void m.offsetWidth; m.classList.add('shake'); }
-      if (had && !busy) { lost = me.open.bet; stamp('rug', 'RUGGED', `You lost ${fmt(me.open.bet)} chips`); navigator.vibrate?.([90, 40, 160]); }
-      else if (sold) stamp('win', `Sold ${fx(sold.x)}`, `Then it rugged. Peak was ${fx(d.peak)}`);
-      else stamp('rug', 'RUGGED', `Peaked at ${fx(d.peak)}`);
+      if (had && !busy) { lost = me.open.bet; stamp('rug', say.crash, `You lost ${fmt(me.open.bet)} chips`); navigator.vibrate?.([90, 40, 160]); }
+      else if (sold) stamp('win', `Sold ${fx(sold.x)}`, `${say.after} Peak was ${fx(d.peak)}`);
+      else stamp('rug', say.crash, `Peaked at ${fx(d.peak)}`);
     } else stamp('moon', 'MOON', had ? 'Sold for you at the top' : `Hit ${fx(d.peak)}`);
     if (had && !busy) setTimeout(refresh, 250);
   });
@@ -166,7 +172,7 @@ async function sell() {
   } catch (e) {
     toast(e.message);
     await refresh();
-    if (round.end?.kind === 'rug' && round.id === id && !sold) { lost ||= bet; stamp('rug', 'RUGGED', 'Your sell came in too late'); }
+    if (round.end?.kind === 'rug' && round.id === id && !sold) { lost ||= bet; stamp('rug', say.crash, 'Your sell came in too late'); }
   }
   busy = false; paint();
 }
@@ -175,7 +181,7 @@ async function double() {
   doubling = true; paint();
   const bet = me.open.bet;
   try { await call('double', { cost: bet, round: round.id }); toast(`Doubled. You have ${fmt(bet * 2)} chips in.`, true); chime([392, 523]); navigator.vibrate?.(30); }
-  catch (e) { toast(round.end ? 'Too late. It rugged first.' : e.message); if (!sold && !round.end) await refresh(); }
+  catch (e) { toast(round.end ? say.late : e.message); if (!sold && !round.end) await refresh(); }
   doubling = false; paint();
 }
 $('double').onclick = () => { ac(); double(); };
@@ -224,7 +230,7 @@ function paint() {
   put('price', ph === 'over' && round.end.kind === 'rug' ? '0.00x' : fx(p));
   $('price').className = 'num ' + (ph === 'over' && round.end.kind === 'rug' ? 'down' : ph === 'bet' || p === 1 ? '' : p > 1 ? 'up' : 'down');
   const who = crowd.buys ? ` · ${crowd.buys} in${round?.chain ? ` · top ${fmt(moonAt(crowd.buys))}x` : ''}` : '';
-  put('status', !online ? 'Reconnecting…' : ph === 'bet' ? `Opens in ${secs}s${who}` : ph === 'live' ? `Live${who}` : ph === 'over' ? (round.end.kind === 'rug' ? 'Rugged. Next round soon' : 'Mooned. Next round soon') : 'Connecting…');
+  put('status', !online ? 'Reconnecting…' : ph === 'bet' ? `Opens in ${secs}s${who}` : ph === 'live' ? `Live${who}` : ph === 'over' ? (round.end.kind === 'rug' ? say.ended : 'Mooned. Next round soon') : 'Connecting…');
 
   const mid = $('mid');
   let label = '', val = '', cls = '';
@@ -241,7 +247,7 @@ function paint() {
   if (!me || !round || !online) { text = 'Connecting…'; dis = true; }
   else if (mine && ph === 'live') { text = busy ? 'Selling…' : `SELL for ${fmt(me.open.held * p)}`; c = 'sell' + (me.open.held * p < me.open.bet ? ' red' : ''); dis = busy || round.prices.length < 2; }
   else if (mine && ph === 'bet') { text = `You're in. Opens in ${secs}s`; dis = true; }
-  else if (mine) { text = round.end.kind === 'rug' ? 'Rugged' : 'Sold at the moon'; dis = true; }
+  else if (mine) { text = round.end.kind === 'rug' ? say.button : 'Sold at the moon'; dis = true; }
   else if (poor) { text = 'Get 1,000 new chips'; dis = busy; }
   else if (bad) { text = amt < 10 ? 'Smallest buy is 10' : 'Not enough chips'; dis = true; }
   else if (ph === 'bet') { text = busy ? 'Buying…' : `BUY IN for ${fmt(amt)}`; dis = busy; }
@@ -286,7 +292,7 @@ function drawProof() {
 }
 let theme = null;
 function applyTheme() {
-  const next = themeFor(round?.n ?? (+round?.id.split('-')[1] || 0));
+  const next = brand?.theme ?? themeFor(round?.n ?? (+round?.id.split('-')[1] || 0));
   if (theme === next) return;
   theme = next;
   for (const [k, v] of Object.entries(theme.colors)) document.documentElement.style.setProperty('--' + k, v);
@@ -324,12 +330,49 @@ function check(h) {
   g.strokeStyle = r.kind === 'rug' ? C.down : C.gold; g.lineWidth = 2; g.stroke();
 }
 
+// ---------- community extras ----------
+let puffs = [];
+let clip = null;
+if (brand?.boom && !calm) {
+  clip = Object.assign(document.createElement('video'), { src: brand.boom, muted: true, playsInline: true, preload: 'auto' });
+  clip.id = 'boomClip'; clip.setAttribute('aria-hidden', 'true'); clip.hidden = true;
+  clip.onended = hideBoom;
+  $('stamp').before(clip);
+}
+function playBoom() {
+  puffs = [];
+  if (!clip || document.hidden) return;
+  clip.hidden = false; clip.currentTime = 0;
+  clip.play().catch(hideBoom); // some phones block it in low power mode; the game is fine without
+}
+function hideBoom() { if (clip) { clip.pause(); clip.hidden = true; } }
+
 // ---------- the chart ----------
 const cv = $('chart'), g = cv.getContext('2d');
 let W = 0, H = 0, disp = 1, lo = 0.9, hi = 1.15, rugT = 0, lastF = 0;
 new ResizeObserver(() => { const d = Math.min(3, devicePixelRatio || 1); W = cv.clientWidth; H = cv.clientHeight; cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0); }).observe(cv);
 const AX = 54, RUG = 20;
 
+function wax(y, w, fade) { // melted candle wax for the CFB floor
+  g.save(); g.globalAlpha = 1 - fade; g.fillStyle = C.rug; g.beginPath(); g.moveTo(0, y + 5);
+  for (let i = 0; i < w; i += 26) g.quadraticCurveTo(i + 13, y - 3 + ((i / 26) % 3) * 3, i + 26, y + 5);
+  g.lineTo(w, y + RUG); g.lineTo(0, y + RUG); g.fill();
+  g.fillStyle = C.up; g.globalAlpha = 0.35 * (1 - fade);
+  for (let i = 9; i < w; i += 39) { g.beginPath(); g.ellipse(i, y + 9, 8, 1.8, 0, 0, 7); g.fill(); }
+  g.restore();
+}
+function gas(t, X0, sw, Y) { // a small puff drifting up from each green candle
+  puffs = puffs.filter((p) => t - p.t < 1500);
+  g.save(); g.fillStyle = brand.puffs;
+  for (const p of puffs) {
+    const k = (t - p.t) / 1500, x = X0 + (p.i / TPC) * sw + 10 + k * 14, y = Y(round.prices[p.i] ?? 1) - 14 - k * 40;
+    for (let n = 0; n < 4; n++) {
+      g.globalAlpha = 0.3 * (1 - k);
+      g.beginPath(); g.arc(x + Math.sin(n * 2.1 + p.s * 6 + k * 3) * (4 + k * 9), y + Math.cos(n * 1.7) * (3 + k * 6), 4 + k * 9, 0, 7); g.fill();
+    }
+  }
+  g.restore();
+}
 function carpet(x, y, w) { // the rug the whole chart is standing on
   g.save(); g.translate(x, y);
   g.fillStyle = C.rug; g.fillRect(0, 0, w, RUG - 6);
@@ -418,19 +461,21 @@ function frame(t) {
     g.beginPath(); g.roundRect(plotW + 2, y - 11, AX - 4, 22, 5); g.fill();
     g.fillStyle = '#1a1012'; g.font = '700 15px BC,sans-serif'; g.textAlign = 'center'; g.fillText(cur >= 100 ? cur.toFixed(1) + 'x' : fx(cur), plotW + AX / 2, y + 0.5);
   }
+  if (brand?.puffs && !calm && puffs.length) gas(t, X(0) - sw / 2, sw, Y);
   // the mascot rides the newest candle, and goes down with it
   if (theme && ph !== 'none') {
     const n = view === 'line' ? (ps.length - 1) / TPC - 0.5 : cs.length - 1;
-    const mx = Math.min(plotW - 20, Math.max(22, X(Math.max(0, n)))), sz = 42;
+    const mx = Math.min(plotW - 20, Math.max(22, X(Math.max(0, n)))), sz = theme.size || 42;
     const bob = calm ? 0 : Math.sin(t / 260) * 1.6, spin = rugged && !calm ? fall * 2.6 : ph === 'live' ? Math.max(-0.22, Math.min(0.22, (disp - last) * -1.5)) : 0;
-    const img = mascot(theme, look.hat), my = Math.min(bot, Math.max(top, Y(cur)));
+    const img = mascot(theme, theme.hat ? look.hat : undefined), my = Math.min(bot, Math.max(top, Y(cur)));
     if (img?.complete && img.naturalWidth) { g.save(); g.translate(mx, my - sz / 2 + 3 + bob); g.rotate(spin); g.drawImage(img, -sz / 2, -sz / 2, sz, sz); g.restore(); }
   }
   // the rug: yanked away when it's over, rolled back in for the next one
   let rx = 0;
   if (rugged) rx = -W * 1.1 * Math.min(1, ((t - rugT) / 420) ** 2);
   else if (ph === 'bet' && round) rx = -W * Math.max(0, 1 - Math.max(0, now() - round.betAt) / 700) ** 3;
-  if (rx > -W) carpet(rx, H - RUG, W);
+  if (brand?.floor === 'wax') wax(H - RUG, W, rugged ? Math.min(1, (t - rugT) / 500) : Math.min(1, -rx / W));
+  else if (rx > -W) carpet(rx, H - RUG, W);
 }
 
 // ---------- sound ----------
