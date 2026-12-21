@@ -1,0 +1,365 @@
+import { buildRound, sha256Hex, show, TICK_MS, TICKS_PER_CANDLE as TPC } from './engine.js';
+
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => Math.floor(n).toLocaleString('en-US');
+const fx = (p) => p.toFixed(2) + 'x';
+const mem = {
+  get(k) { try { return localStorage.getItem('cr.' + k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem('cr.' + k, v); } catch { /* private mode */ } },
+};
+const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const css = getComputedStyle(document.documentElement);
+const C = Object.fromEntries(['up', 'down', 'gold', 'rug', 'ink', 'dim', 'edge', 'card'].map((k) => [k, css.getPropertyValue('--' + k).trim()]));
+
+// ---------- state ----------
+let pid = mem.get('pid');
+if (!/^[a-f0-9]{32}$/.test(pid || '')) {
+  pid = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  mem.set('pid', pid);
+}
+let history = [];
+let me = null;          // { name, bal, open, last }
+let round = null;       // the round on screen
+let offset = 0;         // server clock minus this phone's clock
+let busy = false, queued = false, online = false;
+let sold = null;        // my sell in this round
+let lost = 0;           // what I lost in this round
+let crowd = { buys: 0, sells: [], best: [] };
+let view = mem.get('view') === 'line' ? 'line' : 'candles';
+let tab = 'sells';
+let sound = mem.get('sound') === '1';
+const seen = new Map(); // fingerprints this phone saw before the round ran
+const now = () => Date.now() + offset;
+const phase = () => (!round ? 'none' : round.end ? 'over' : now() < round.liveAt ? 'bet' : 'live');
+const inRound = () => me?.open && round && me.open.round === round.id;
+
+// ---------- talking to the server ----------
+async function call(path, body = {}) {
+  let r;
+  try {
+    r = await fetch('api/' + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pid, save: mem.get('save'), ...body }), signal: AbortSignal.timeout(8000),
+    });
+  } catch { throw new Error('No connection. Check your signal and try again.'); }
+  const d = await r.json().catch(() => ({ error: 'Server hiccup. Try again.' }));
+  if (!r.ok) throw new Error(d.error);
+  me = d; mem.set('save', d.save);
+  return d;
+}
+let toastT;
+function toast(msg) { $('toast').textContent = msg; clearTimeout(toastT); toastT = setTimeout(() => { $('toast').textContent = ''; }, 4500); }
+
+async function refresh() { try { await call('me'); } catch (e) { toast(e.message); } paint(); }
+
+let es, lastMsg = 0;
+function connect() {
+  es?.close();
+  lastMsg = Date.now();
+  es = new EventSource('api/stream');
+  const on = (t, fn) => es.addEventListener(t, (e) => { lastMsg = Date.now(); online = true; fn(JSON.parse(e.data)); paint(); });
+  es.onerror = () => { online = false; paint(); };
+  on('round', (d) => {
+    offset = d.now - Date.now();
+    const fresh = round?.id !== d.id;
+    if (fresh) { sold = null; lost = 0; crowd = { ...crowd, buys: 0, sells: [] }; disp = 1; rugT = 0; stamp(); }
+    if (now() < d.liveAt) seen.set(d.id, d.commit);
+    round = { ...d, end: null };
+    history = d.past; drawPast();
+    if (fresh && me?.open && me.open.round !== d.id) refresh();
+    if (queued && phase() === 'bet') { queued = false; buy(); }
+  });
+  on('tick', (d) => {
+    if (!round) return;
+    offset = Math.max(offset, d.now - Date.now());
+    const prev = round.prices.at(-1);
+    round.prices[d.i] = d.p;
+    if (d.i % 2 === 0) blip(180 + 160 * Math.log2(1 + d.p), d.p >= prev ? 'triangle' : 'sine');
+  });
+  on('end', (d) => {
+    if (!round) return;
+    round.end = d; rugT = performance.now();
+    if (!history.some((h) => h.id === round.id)) history = [{ id: round.id, peak: d.peak, kind: d.kind, seed: d.seed, commit: round.commit }, ...history].slice(0, 20);
+    drawPast();
+    const had = inRound();
+    if (d.kind === 'rug') {
+      boom();
+      if (!calm) { const m = document.querySelector('main'); m.classList.remove('shake'); void m.offsetWidth; m.classList.add('shake'); }
+      if (had && !busy) { lost = me.open.bet; stamp('rug', 'RUGGED', `You lost ${fmt(me.open.bet)} chips`); navigator.vibrate?.([90, 40, 160]); }
+      else if (sold) stamp('win', `Sold ${fx(sold.x)}`, `Then it rugged. Peak was ${fx(d.peak)}`);
+      else stamp('rug', 'RUGGED', `Peaked at ${fx(d.peak)}`);
+    } else stamp('moon', 'MOON', had ? 'Sold for you at the top' : `Hit ${fx(d.peak)}`);
+    if (had && !busy) setTimeout(refresh, 150);
+  });
+  on('crowd', (d) => { crowd = d; drawList(); });
+}
+// Phones freeze the feed in the background. Notice silence and reconnect.
+setInterval(() => { if (!document.hidden && Date.now() - lastMsg > 14000) { online = false; paint(); connect(); } }, 2000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { connect(); refresh(); } });
+
+// ---------- actions ----------
+const betVal = () => Math.floor(+$('bet').value.replace(/\D/g, '')) || 0;
+function setBet(n) { $('bet').value = Math.max(10, Math.min(n, Math.max(10, me?.bal ?? n))); mem.set('bet', $('bet').value); paint(); }
+
+async function buy() {
+  if (busy || !round) return;
+  busy = true; paint();
+  try { await call('buy', { bet: betVal(), round: round.id }); chime([330, 440]); }
+  catch (e) { toast(e.message); }
+  busy = false; paint();
+}
+async function sell() {
+  if (busy) return;
+  busy = true; paint();
+  const id = round.id, bet = me.open.bet;
+  try {
+    const d = await call('sell', { round: id });
+    if (round.id === id) {
+      sold = d.last;
+      const g = sold.pay - sold.bet;
+      stamp(g >= 0 ? 'win' : 'rug', `Sold ${fx(sold.x)}`, `${g >= 0 ? '+' : '−'}${fmt(Math.abs(g))} chips`);
+      if (!round.end) setTimeout(() => { if (round?.id === id && !round.end) stamp(); }, 1600);
+    }
+    chime([523, 659, 784]); navigator.vibrate?.(40);
+  } catch (e) {
+    toast(e.message);
+    await refresh();
+    if (round.end?.kind === 'rug' && round.id === id && !sold) { lost ||= bet; stamp('rug', 'RUGGED', 'Your sell came in too late'); }
+  }
+  busy = false; paint();
+}
+$('go').onclick = async () => {
+  ac();
+  const ph = phase();
+  if (inRound()) { if (ph === 'live') sell(); return; }
+  if (me && me.bal < 10) { busy = true; paint(); try { await call('refill'); setBet(100); } catch (e) { toast(e.message); } busy = false; paint(); return; }
+  if (ph === 'bet') return buy();
+  queued = !queued; paint();
+};
+$('amount').onclick = (e) => {
+  const a = e.target.dataset.a; if (!a || $('amount').classList.contains('off')) return;
+  setBet(a === 'half' ? Math.floor(betVal() / 2) : a === 'double' ? betVal() * 2 : me?.bal ?? 1000);
+};
+$('bet').oninput = () => { $('bet').value = $('bet').value.replace(/\D/g, '').slice(0, 9); paint(); };
+$('bet').onblur = () => setBet(betVal());
+$('bet').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); };
+
+function seg(id, get, set) {
+  const draw = () => $(id).querySelectorAll('button').forEach((b) => b.setAttribute('aria-checked', b.dataset.v === get()));
+  $(id).onclick = (e) => { if (e.target.dataset.v) { set(e.target.dataset.v); draw(); } };
+  draw();
+}
+seg('view', () => view, (v) => { view = v; mem.set('view', v); });
+seg('tab', () => tab, (v) => { tab = v; drawList(); });
+const drawSound = () => $('sound').setAttribute('aria-checked', sound);
+$('sound').onclick = () => { sound = !sound; mem.set('sound', sound ? '1' : '0'); drawSound(); if (sound) { ac(); chime([440, 660]); } };
+drawSound();
+$('help').onclick = () => $('helpBox').showModal();
+document.querySelectorAll('dialog').forEach((d) => { d.onclick = (e) => { if (e.target === d || 'close' in e.target.dataset) d.close(); }; });
+
+// ---------- words on screen ----------
+function stamp(cls, big, small) {
+  const s = $('stamp');
+  s.hidden = !cls; if (!cls) return;
+  s.className = cls; s.textContent = big;
+  const el = document.createElement('small'); el.textContent = small; s.append(el);
+  if (!calm) { s.style.animation = 'none'; void s.offsetWidth; s.style.animation = ''; }
+}
+function put(id, t) { if ($(id).textContent !== t) $(id).textContent = t; }
+function paint() {
+  const ph = phase(), go = $('go'), mine = inRound(), p = round?.prices.at(-1) ?? 1;
+  const secs = round ? Math.max(0, Math.ceil((round.liveAt - now()) / 1000)) : 0;
+  put('bal', me ? fmt(me.bal) : '…');
+  put('price', ph === 'over' && round.end.kind === 'rug' ? '0.00x' : fx(p));
+  $('price').className = 'num ' + (ph === 'over' && round.end.kind === 'rug' ? 'down' : ph === 'bet' || p === 1 ? '' : p > 1 ? 'up' : 'down');
+  const who = crowd.buys ? ` · ${crowd.buys} in` : '';
+  put('status', !online ? 'Reconnecting…' : ph === 'bet' ? `Opens in ${secs}s${who}` : ph === 'live' ? `Live${who}` : ph === 'over' ? (round.end.kind === 'rug' ? 'Rugged. Next round soon' : 'Mooned. Next round soon') : 'Connecting…');
+
+  const mid = $('mid');
+  let label = '', val = '', cls = '';
+  if (mine) {
+    const v = Math.floor(me.open.bet * (ph === 'bet' ? 1 : p)), g = v - me.open.bet;
+    if (ph === 'over' && round.end.kind === 'rug') { label = 'Lost'; val = '−' + fmt(me.open.bet); cls = 'down'; }
+    else { label = `${fmt(me.open.bet)} in, now`; val = `${g < 0 ? '−' : '+'}${fmt(Math.abs(g))}`; cls = g < 0 ? 'down' : 'up'; }
+  } else if (sold) { const g = sold.pay - sold.bet; label = `Sold at ${fx(sold.x)}`; val = `${g < 0 ? '−' : '+'}${fmt(Math.abs(g))}`; cls = g < 0 ? 'down' : 'up'; }
+  else if (lost) { label = 'Lost'; val = '−' + fmt(lost); cls = 'down'; }
+  const key = label + val; if (mid.dataset.k !== key) { mid.dataset.k = key; mid.textContent = label; if (val) { const s = document.createElement('strong'); s.className = 'num ' + cls; s.textContent = val; mid.append(s); } }
+
+  let text, c = '', dis = false;
+  const amt = betVal(), poor = me && !mine && me.bal < 10, bad = me && !poor && (amt < 10 || amt > me.bal);
+  if (!me || !round || !online) { text = 'Connecting…'; dis = true; }
+  else if (mine && ph === 'live') { text = busy ? 'Selling…' : `SELL for ${fmt(me.open.bet * p)}`; c = 'sell' + (p < 1 ? ' red' : ''); dis = busy || round.prices.length < 2; }
+  else if (mine && ph === 'bet') { text = `You're in. Opens in ${secs}s`; dis = true; }
+  else if (mine) { text = round.end.kind === 'rug' ? 'Rugged' : 'Sold at the moon'; dis = true; }
+  else if (poor) { text = 'Get 1,000 new chips'; dis = busy; }
+  else if (bad) { text = amt < 10 ? 'Smallest buy is 10' : 'Not enough chips'; dis = true; }
+  else if (ph === 'bet') { text = busy ? 'Buying…' : `BUY IN for ${fmt(amt)}`; dis = busy; }
+  else if (queued) { text = `Buying next round. Tap to cancel`; c = 'wait'; }
+  else text = 'BUY next round';
+  put('go', text); if (go.className !== c) go.className = c; go.disabled = dis;
+  const lock = mine || busy || poor;
+  $('amount').classList.toggle('off', !!lock);
+  document.querySelectorAll('#amount button,#amount input').forEach((b) => { b.disabled = !!lock; });
+}
+setInterval(paint, 200);
+
+function row(cells, mine) {
+  const li = document.createElement('li'); if (mine) li.className = 'me';
+  for (const [t, tag, cls] of cells) { const e = document.createElement(tag); e.textContent = t; if (cls) e.className = cls; li.append(e); }
+  return li;
+}
+function drawList() {
+  const l = $('list'); let rows;
+  if (tab === 'sells') rows = [...crowd.sells].reverse().slice(0, 12).map((s) => row([[s.name + (s.name === me?.name ? ' (you)' : ''), 'span'], [(s.gain < 0 ? '−' : '+') + fmt(Math.abs(s.gain)), 'span'], [fx(s.x), 'b', s.x >= 1 ? 'up' : 'down']], s.name === me?.name));
+  else rows = crowd.best.map((s, i) => row([[`${i + 1}. ${s.name}${s.name === me?.name ? ' (you)' : ''}`, 'span'], [fx(s.x), 'b', s.x >= 1 ? 'up' : 'down']], s.name === me?.name));
+  if (!rows.length) { const li = document.createElement('li'); li.className = 'none'; li.textContent = tab === 'sells' ? 'Nobody has sold yet this round.' : 'No sells yet today. Be the first.'; rows = [li]; }
+  l.replaceChildren(...rows);
+}
+
+// ---------- past rounds and the fairness check ----------
+
+function drawPast() {
+  $('past').replaceChildren(...history.map((h) => {
+    const b = document.createElement('button');
+    b.textContent = fx(h.peak); b.className = h.peak >= 10 ? 'big' : h.peak >= 2 ? 'ok' : '';
+    b.setAttribute('aria-label', `Round peaked at ${fx(h.peak)}. Check it`);
+    b.onclick = () => check(h); return b;
+  }));
+}
+function check(h) {
+  const r = buildRound(h.seed), saw = seen.get(h.id);
+  const ok = sha256Hex(h.seed) === h.commit && Math.abs(show(r.peak) - h.peak) < 0.011 && (!saw || saw === h.commit);
+  put('ckTitle', ok ? `Checks out: peaked at ${fx(h.peak)}` : 'This round does not match');
+  put('ckText', !ok ? "The key doesn't produce the round you were shown."
+    : (saw ? 'Your phone saved this fingerprint before the round started, and it still matches. ' : "The key matches the fingerprint. You weren't watching when this round started, so your phone can't confirm when it was locked. ")
+      + `Your phone just rebuilt the whole chart from the key: it ran ${(r.end * TICK_MS / 1000).toFixed(1)} seconds.`);
+  put('ckCommit', h.commit); put('ckSeed', h.seed);
+  $('checkBox').showModal();
+  const cv = $('ckChart'), d = devicePixelRatio || 1, w = cv.clientWidth, ht = 120, g = cv.getContext('2d');
+  cv.width = w * d; cv.height = ht * d; g.scale(d, d);
+  const all = r.kind === 'rug' ? [...r.prices, 0] : r.prices, mx = Math.max(...all);
+  g.beginPath(); all.forEach((p, i) => g.lineTo(8 + (i / Math.max(1, all.length - 1)) * (w - 16), 110 - (p / mx) * 98));
+  g.strokeStyle = r.kind === 'rug' ? C.down : C.gold; g.lineWidth = 2; g.stroke();
+}
+
+// ---------- the chart ----------
+const cv = $('chart'), g = cv.getContext('2d');
+let W = 0, H = 0, disp = 1, lo = 0.9, hi = 1.15, rugT = 0, lastF = 0;
+new ResizeObserver(() => { const d = Math.min(3, devicePixelRatio || 1); W = cv.clientWidth; H = cv.clientHeight; cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0); }).observe(cv);
+const AX = 54, RUG = 20;
+
+function carpet(x, y, w) { // the rug the whole chart is standing on
+  g.save(); g.translate(x, y);
+  g.fillStyle = C.rug; g.fillRect(0, 0, w, RUG - 6);
+  g.strokeStyle = C.gold; g.lineWidth = 1.5; g.beginPath();
+  g.moveTo(0, 2); g.lineTo(w, 2); g.moveTo(0, RUG - 8); g.lineTo(w, RUG - 8); g.stroke();
+  g.fillStyle = C.ink;
+  for (let i = 10; i < w - 4; i += 18) { g.beginPath(); g.moveTo(i, 4); g.lineTo(i + 5, 7); g.lineTo(i, 10); g.lineTo(i - 5, 7); g.fill(); }
+  g.strokeStyle = C.gold; g.lineWidth = 1; g.beginPath();
+  for (let i = 2; i < w; i += 5) { g.moveTo(i, RUG - 6); g.lineTo(i, RUG - 1); } g.stroke();
+  g.restore();
+}
+function step(range) { const raw = range / 4, m = 10 ** Math.floor(Math.log10(raw)), n = raw / m; return (n < 1.5 ? 1 : n < 3.5 ? 2 : n < 7.5 ? 5 : 10) * m; }
+
+function frame(t) {
+  requestAnimationFrame(frame);
+  if (!W || document.hidden) return;
+  const dt = Math.min(100, t - lastF); lastF = t;
+  g.clearRect(0, 0, W, H);
+  const ph = phase(), rugged = round?.end?.kind === 'rug';
+  const ps = round?.prices ?? [1], last = ps.at(-1);
+  const fall = rugged ? Math.min(1, (t - rugT) / (calm ? 1 : 380)) : 0;
+  disp += (last - disp) * (1 - Math.exp(-dt / 70));
+  const cur = rugged ? last * (1 - fall * fall) : disp;
+
+  // candles: 4 ticks each, the last one still moving
+  const cs = [];
+  for (let i = 0; i < ps.length - 1 || !cs.length; i += TPC) {
+    const part = ps.slice(i, i + TPC + 1), live = i + TPC >= ps.length - 1;
+    if (live) part[part.length - 1] = part.length > 1 ? disp : 1;
+    cs.push({ o: part[0], c: part.at(-1), h: Math.max(...part), l: Math.min(...part) });
+  }
+  if (rugged) cs.push({ o: last, c: cur, h: last, l: cur, rug: true });
+
+  const plotW = W - AX, top = 14, bot = H - RUG - 10;
+  const slots = Math.max(18, Math.min(34, cs.length + 4)), sw = plotW / slots;
+  const from = Math.max(0, cs.length - slots + 2), vis = cs.slice(from);
+  let a = Math.min(...vis.map((c) => c.l)), b = Math.max(...vis.map((c) => c.h));
+  if (from === 0) { a = Math.min(a, 1); b = Math.max(b, 1); }
+  if (rugged) a = 0;
+  const pad = Math.max((b - a) * 0.1, b * 0.03); const tl = rugged ? 0 : Math.max(0, a - pad), th = b + pad;
+  const k = 1 - Math.exp(-dt / 130);
+  if (ph === 'bet' && ps.length < 2) { lo += (0.9 - lo) * k; hi += (1.15 - hi) * k; } else { lo += (tl - lo) * k; hi += (th - hi) * k; }
+  const Y = (p) => bot - ((p - lo) / (hi - lo)) * (bot - top), X = (n) => (n - from) * sw + sw / 2;
+
+  // price scale
+  g.font = '500 14px BC,sans-serif'; g.textAlign = 'left'; g.textBaseline = 'middle';
+  const st = step(hi - lo);
+  for (let p = Math.ceil(lo / st) * st; p <= hi; p += st) {
+    const y = Y(p); if (y < 8 || y > bot + 2) continue;
+    g.fillStyle = C.edge; g.globalAlpha = 0.55; g.fillRect(0, Math.round(y), plotW, 1); g.globalAlpha = 1;
+    g.fillStyle = C.dim; g.fillText(p.toFixed(st < 0.1 ? 2 : st < 1 ? 1 : 0) + 'x', plotW + 8, y);
+  }
+  g.save(); g.beginPath(); g.rect(0, 0, plotW, H); g.clip();
+  if (view === 'line') {
+    const pts = ps.map((p, i) => [X(0) - sw / 2 + (i / TPC) * sw, Y(i === ps.length - 1 && i ? disp : p)]);
+    if (rugged) pts.push([pts.at(-1)[0] + sw * 0.6 * fall, Y(cur)]);
+    g.beginPath(); pts.forEach(([x, y]) => g.lineTo(x, y));
+    g.lineWidth = 3; g.lineJoin = 'round'; g.strokeStyle = rugged ? C.down : last >= 1 ? C.up : C.down; g.stroke();
+    g.lineTo(pts.at(-1)[0], bot + 10); g.lineTo(pts[0][0], bot + 10); g.globalAlpha = 0.13; g.fillStyle = g.strokeStyle; g.fill(); g.globalAlpha = 1;
+  } else {
+    vis.forEach((c, i) => {
+      if (ps.length < 2 && !rugged) return;
+      const x = (i + 0.5) * sw, bw = Math.max(3, sw * (c.rug ? 0.9 : 0.68));
+      g.fillStyle = c.c >= c.o ? C.up : C.down;
+      g.fillRect(x - 1, Y(c.h), 2, Math.max(1, Y(c.l) - Y(c.h)));
+      const y1 = Y(Math.max(c.o, c.c)), y2 = Y(Math.min(c.o, c.c)); g.fillRect(x - bw / 2, y1, bw, Math.max(2, y2 - y1));
+    });
+  }
+  // where people sold
+  const place = (s) => [X(0) - sw / 2 + (s.i / TPC) * sw, Y(s.x)];
+  for (const s of crowd.sells) { if (s.name === me?.name) continue; const [x, y] = place(s); if (x < 0) continue; g.fillStyle = C.ink; g.strokeStyle = C.card; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill(); g.stroke(); }
+  if (sold?.i) { const [x, y] = place(sold); if (x > -20) { g.fillStyle = C.gold; g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x - 6, y - 15); g.lineTo(x + 6, y - 15); g.fill(); g.font = '700 15px BC,sans-serif'; g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = C.card; const ty = Math.max(10, y - 25), tx = Math.max(34, x); g.strokeText('You sold', tx, ty); g.fillText('You sold', tx, ty); } }
+  g.restore();
+
+  // my entry line
+  if (inRound() || sold) {
+    const y0 = Y(1), y = Math.min(bot, Math.max(top, y0));
+    g.strokeStyle = C.gold; g.lineWidth = 1.5; g.setLineDash([6, 5]); g.beginPath(); g.moveTo(0, y); g.lineTo(plotW, y); g.stroke(); g.setLineDash([]);
+    g.font = '700 14px BC,sans-serif'; g.textAlign = 'right'; g.lineWidth = 4; g.strokeStyle = C.card; g.fillStyle = C.gold;
+    const s = y0 > bot + 1 ? 'You bought 1.00x ↓' : 'You bought 1.00x'; g.strokeText(s, plotW - 6, y - 10); g.fillText(s, plotW - 6, y - 10);
+  }
+  // price tag on the scale
+  if (ph !== 'none') {
+    const y = Math.min(bot, Math.max(top, Y(cur))), col = rugged || last < 1 ? C.down : last > 1 ? C.up : C.dim;
+    g.fillStyle = col; g.globalAlpha = 0.5; g.fillRect(0, Math.round(y), plotW, 1); g.globalAlpha = 1;
+    g.beginPath(); g.roundRect(plotW + 2, y - 11, AX - 4, 22, 5); g.fill();
+    g.fillStyle = '#1a1012'; g.font = '700 15px BC,sans-serif'; g.textAlign = 'center'; g.fillText(cur >= 100 ? cur.toFixed(1) + 'x' : fx(cur), plotW + AX / 2, y + 0.5);
+  }
+  // the rug: yanked away when it's over, rolled back in for the next one
+  let rx = 0;
+  if (rugged) rx = -W * 1.1 * Math.min(1, ((t - rugT) / 420) ** 2);
+  else if (ph === 'bet' && round) rx = -W * Math.max(0, 1 - Math.max(0, now() - round.betAt) / 700) ** 3;
+  if (rx > -W) carpet(rx, H - RUG, W);
+}
+requestAnimationFrame(frame);
+
+// ---------- sound ----------
+let actx;
+function ac() { if (sound && !actx) { try { actx = new AudioContext(); } catch { /* no audio */ } } actx?.resume?.(); }
+function tone(f, at, len, vol, type = 'triangle', to) {
+  if (!sound || !actx || document.hidden) return;
+  const o = actx.createOscillator(), v = actx.createGain(), s = actx.currentTime + at;
+  o.type = type; o.frequency.setValueAtTime(f, s); if (to) o.frequency.exponentialRampToValueAtTime(to, s + len);
+  v.gain.setValueAtTime(vol, s); v.gain.exponentialRampToValueAtTime(0.0001, s + len);
+  o.connect(v).connect(actx.destination); o.start(s); o.stop(s + len);
+}
+const blip = (f, type) => tone(Math.min(1400, f), 0, 0.07, 0.05, type);
+const chime = (fs) => fs.forEach((f, i) => tone(f, i * 0.08, 0.22, 0.12));
+const boom = () => { tone(300, 0, 0.7, 0.3, 'sawtooth', 30); tone(90, 0.05, 0.6, 0.3, 'sine', 28); };
+addEventListener('pointerdown', ac, { once: true });
+
+// ---------- start ----------
+$('bet').value = Math.max(10, +mem.get('bet') || 100);
+drawList(); connect(); refresh();
+if (!mem.get('hi')) { mem.set('hi', '1'); $('helpBox').showModal(); }
