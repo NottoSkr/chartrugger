@@ -1,6 +1,7 @@
 // The live feed. Prices go out one tick at a time, at the moment they happen.
 import { roundAt, pastRounds, tickAt, phaseAt } from '../lib/rounds.js';
 import { crowd } from '../lib/store.js';
+import { watch, healthy } from '../lib/live.js';
 import { TICK_MS, show } from '../public/engine.js';
 
 const LIFE = 280_000; // close before the host's 300s limit; the browser reconnects by itself
@@ -21,8 +22,18 @@ export default async function handler(req, res) {
   const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
   res.write('retry: 800\n\n');
 
+  // The real game: rounds on Solana. If the chain is down, fall through to
+  // practice rounds so there is always something to play.
+  if (process.env.CHAIN !== 'off' && healthy()) {
+    let down = false;
+    const stop = watch((type, data) => { if (type === 'down') down = true; else send(type, data); });
+    while (!gone && !down && Date.now() - born < LIFE) await sleep(400);
+    stop();
+    return res.end();
+  }
+
   let cur = null, sent = 0, ended = false, crowdAt = 0, crowdStr = '';
-  while (!gone && Date.now() - born < LIFE) {
+  while (!gone && Date.now() - born < 60_000) { // short, so the chain gets another try
     const now = Date.now();
     r = roundAt(now);
     if (r.id !== cur) {
@@ -42,7 +53,8 @@ export default async function handler(req, res) {
     }
     if (now - crowdAt > 1000) {
       crowdAt = now;
-      const s = JSON.stringify(await crowd(r.id));
+      const x = await crowd(r.id);
+      const s = JSON.stringify({ ...x, top: [] });
       if (s !== crowdStr) { crowdStr = s; res.write(`event: crowd\ndata: ${s}\n\n`); }
     }
     const t = Date.now();

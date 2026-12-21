@@ -28,8 +28,8 @@ const H0 = new Uint32Array(8);
   }
 }
 const W = new Uint32Array(64);
-export function sha256Words(str) {
-  const bytes = new TextEncoder().encode(str);
+export function sha256Words(data) { // text or bytes
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
   const len = bytes.length;
   const buf = new Uint8Array(((len + 9 + 63) >> 6) << 6);
   buf.set(bytes); buf[len] = 0x80;

@@ -9,7 +9,7 @@ const url = 'http://localhost:3199/api/';
 const post = async (p, b) => { const r = await fetch(url + p, { method: 'POST', body: JSON.stringify(b) }); return { code: r.status, ...(await r.json()) }; };
 
 test('live rounds: no leaks, no double sells, no fake balances', { timeout: 240_000 }, async (t) => {
-  const srv = spawn('node', ['dev.js'], { env: { ...process.env, PORT: 3199 } });
+  const srv = spawn('node', ['dev.js'], { env: { ...process.env, PORT: 3199, CHAIN: 'off' } });
   t.after(() => srv.kill());
   await new Promise((r) => srv.stdout.once('data', r));
   const pid = randomBytes(16).toString('hex');
