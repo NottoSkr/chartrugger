@@ -21,6 +21,7 @@
   <div id="past" aria-label="Past rounds"></div>
 
   <main>
+    <div id="lights" aria-hidden="true"></div>
     <div class="top">
       <div>
         <div id="price" class="num">1.00x</div>
@@ -56,6 +57,12 @@
     </div>
     <ol id="list"></ol>
   </section>
+  <section id="proof">
+    <p id="chainTag"></p>
+    <div class="links"><a class="btn small" id="txLink" target="_blank" rel="noopener" hidden>See my last trade on-chain</a><a class="btn small" id="tableLink" target="_blank" rel="noopener" hidden>See the table on-chain</a></div>
+    <button id="fx" class="switch" role="switch" aria-checked="true"><span id="fxName">Effects</span><i></i></button>
+    <p>Now riding: <b id="themeName"></b></p>
+  </section>
   <footer>Practice chips only. They have no cash value.</footer>
 </div>
 
@@ -69,7 +76,7 @@
   </ol>
   <p>If it hits 100x, everyone still in gets sold automatically.</p>
   <h3>Is it rigged?</h3>
-  <p>Each round is locked before you buy: you're shown its fingerprint first, and the key after. Tap any past round at the top to check it yourself. On average, players get back 97 of every 100 chips bet, whatever plan they use.</p>
+  <p>Before you buy, the game locks its secret key and MagicBlock adds randomness nobody controls. The Solana program only lets a round end on the exact tick those two decided. Tap any past round at the top to check it yourself. On average, players get back 97 of every 100 chips bet, whatever plan they use.</p>
   <button class="btn full" data-close>Got it</button>
 </dialog>
 
@@ -77,7 +84,7 @@
   <h2 id="ckTitle"></h2>
   <canvas id="ckChart" height="120"></canvas>
   <p id="ckText"></p>
-  <dl><dt>Fingerprint, shown before the round</dt><dd id="ckCommit"></dd><dt>Key, shown after</dt><dd id="ckSeed"></dd></dl>
+  <dl><dt>Fingerprint, shown before the round</dt><dd id="ckCommit"></dd><dt>Key, shown after</dt><dd id="ckSeed"></dd><dt>MagicBlock randomness</dt><dd id="ckVrf"></dd></dl>
   <button class="btn full" data-close>Close</button>
 </dialog>
 <script type="module" src="app.js"></script>

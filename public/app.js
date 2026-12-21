@@ -1,4 +1,7 @@
 import { buildRound, sha256Hex, show, TICK_MS, TICKS_PER_CANDLE as TPC } from './engine.js';
+import * as sol from './chain.js';
+import { nameFor } from './names.js';
+import { startLook, themeFor, mascot } from './look.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => Math.floor(n).toLocaleString('en-US');
@@ -9,7 +12,9 @@ const mem = {
 };
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 const css = getComputedStyle(document.documentElement);
-const C = Object.fromEntries(['up', 'down', 'gold', 'rug', 'ink', 'dim', 'edge', 'card'].map((k) => [k, css.getPropertyValue('--' + k).trim()]));
+const C = {};
+const readColors = () => { for (const k of ['bg', 'up', 'down', 'gold', 'rug', 'ink', 'dim', 'edge', 'card']) C[k] = css.getPropertyValue('--' + k).trim(); };
+readColors();
 
 // ---------- state ----------
 let pid = mem.get('pid');
@@ -18,13 +23,19 @@ if (!/^[a-f0-9]{32}$/.test(pid || '')) {
   mem.set('pid', pid);
 }
 let history = [];
+// A throwaway wallet that lives in this browser. It only ever holds practice chips.
+let seed = mem.get('seed');
+if (!/^[a-f0-9]{64}$/.test(seed || '')) { seed = sol.hex(crypto.getRandomValues(new Uint8Array(32))); mem.set('seed', seed); }
+const wallet = sol.wallet(sol.unhex(seed));
+const er = sol.rpc(sol.ROLLUP);
 let me = null;          // { name, bal, open, last }
 let round = null;       // the round on screen
 let offset = 0;         // server clock minus this phone's clock
 let busy = false, queued = false, online = false;
 let sold = null;        // my sell in this round
 let lost = 0;           // what I lost in this round
-let crowd = { buys: 0, sells: [], best: [] };
+let crowd = { buys: 0, sells: [], best: [], top: [] };
+let lastSig = null;     // my latest transaction, for the explorer link
 let view = mem.get('view') === 'line' ? 'line' : 'candles';
 let tab = 'sells';
 let sound = mem.get('sound') === '1';
@@ -34,7 +45,32 @@ const phase = () => (!round ? 'none' : round.end ? 'over' : now() < round.liveAt
 const inRound = () => me?.open && round && me.open.round === round.id;
 
 // ---------- talking to the server ----------
+// On-chain rounds: the browser signs and sends straight to the MagicBlock rollup.
+async function chainMe() {
+  const w = await wallet, t = await er.table();
+  const s = t?.seats.find((x) => x.player === w.key);
+  me = { name: nameFor(w.key), chain: true, seat: !!s, bal: s ? s.chips : 1000, open: s?.bet ? { round: 'c' + t.round, bet: s.bet } : null,
+    last: s?.soldRound ? { round: 'c' + s.soldRound, x: s.soldPrice, bet: s.soldBet, pay: Math.floor(s.soldBet * Math.round(s.soldPrice * 100) / 100), i: s.soldTick } : null };
+  return me;
+}
+async function chainDo(path, body) {
+  const w = await wallet, n = round?.n;
+  if (path === 'me') return chainMe();
+  const ixs = path === 'sell' ? sol.sell(w.key, n) : path === 'refill' ? sol.sit(w.key)
+    : [...(me?.seat ? [] : sol.sit(w.key)), ...sol.buy(w.key, n, Math.floor(body.bet))];
+  const sig = await er.send(w, ixs);
+  await er.confirm(sig);
+  lastSig = sig; drawProof();
+  return chainMe();
+}
 async function call(path, body = {}) {
+  if (!round || round.chain) {
+    try { return await chainDo(path, body); }
+    catch (e) {
+      if (path === 'me' && !round) return; // the feed will tell us which mode we're in
+      throw new Error(e.code >= 6000 ? sol.SAY[e.code] || 'The program said no. Try again.' : 'The chain is slow right now. Try again.');
+    }
+  }
   let r;
   try {
     r = await fetch('api/' + path, {
@@ -64,8 +100,11 @@ function connect() {
     const fresh = round?.id !== d.id;
     if (fresh) { sold = null; lost = 0; crowd = { ...crowd, buys: 0, sells: [] }; disp = 1; rugT = 0; stamp(); }
     if (now() < d.liveAt) seen.set(d.id, d.commit);
+    const switched = !!round?.chain !== !!d.chain || (round === null && !d.chain);
     round = { ...d, end: null };
-    history = d.past; drawPast();
+    history = d.past.length || !d.chain ? d.past : history;
+    applyTheme(); drawPast(); drawProof(); drawTabs();
+    if (switched || !me) refresh();
     if (fresh && me?.open && me.open.round !== d.id) refresh();
     if (queued && phase() === 'bet') { queued = false; buy(); }
   });
@@ -79,7 +118,7 @@ function connect() {
   on('end', (d) => {
     if (!round) return;
     round.end = d; rugT = performance.now();
-    if (!history.some((h) => h.id === round.id)) history = [{ id: round.id, peak: d.peak, kind: d.kind, seed: d.seed, commit: round.commit }, ...history].slice(0, 20);
+    if (!history.some((h) => h.id === round.id)) history = [{ id: round.id, peak: d.peak, kind: d.kind, seed: d.seed, commit: round.commit, key: d.key, vrf: d.vrf }, ...history].slice(0, 20);
     drawPast();
     const had = inRound();
     if (d.kind === 'rug') {
@@ -89,13 +128,13 @@ function connect() {
       else if (sold) stamp('win', `Sold ${fx(sold.x)}`, `Then it rugged. Peak was ${fx(d.peak)}`);
       else stamp('rug', 'RUGGED', `Peaked at ${fx(d.peak)}`);
     } else stamp('moon', 'MOON', had ? 'Sold for you at the top' : `Hit ${fx(d.peak)}`);
-    if (had && !busy) setTimeout(refresh, 150);
+    if (had && !busy) setTimeout(refresh, 250);
   });
-  on('crowd', (d) => { crowd = d; drawList(); });
+  on('crowd', (d) => { crowd = { top: [], best: [], ...d }; drawList(); });
 }
 // Phones freeze the feed in the background. Notice silence and reconnect.
 setInterval(() => { if (!document.hidden && Date.now() - lastMsg > 14000) { online = false; paint(); connect(); } }, 2000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { connect(); refresh(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { connect(); if (round) refresh(); } });
 
 // ---------- actions ----------
 const betVal = () => Math.floor(+$('bet').value.replace(/\D/g, '')) || 0;
@@ -211,9 +250,29 @@ function row(cells, mine) {
 function drawList() {
   const l = $('list'); let rows;
   if (tab === 'sells') rows = [...crowd.sells].reverse().slice(0, 12).map((s) => row([[s.name + (s.name === me?.name ? ' (you)' : ''), 'span'], [(s.gain < 0 ? '−' : '+') + fmt(Math.abs(s.gain)), 'span'], [fx(s.x), 'b', s.x >= 1 ? 'up' : 'down']], s.name === me?.name));
+  else if (round?.chain) rows = crowd.top.map((s, i) => row([[`${i + 1}. ${s.name}${s.name === me?.name ? ' (you)' : ''}`, 'span'], [fmt(s.chips), 'b']], s.name === me?.name));
   else rows = crowd.best.map((s, i) => row([[`${i + 1}. ${s.name}${s.name === me?.name ? ' (you)' : ''}`, 'span'], [fx(s.x), 'b', s.x >= 1 ? 'up' : 'down']], s.name === me?.name));
-  if (!rows.length) { const li = document.createElement('li'); li.className = 'none'; li.textContent = tab === 'sells' ? 'Nobody has sold yet this round.' : 'No sells yet today. Be the first.'; rows = [li]; }
+  if (!rows.length) { const li = document.createElement('li'); li.className = 'none'; li.textContent = tab === 'sells' ? 'Nobody has sold yet this round.' : 'Nobody here yet. Be the first.'; rows = [li]; }
   l.replaceChildren(...rows);
+}
+
+// ---------- proof it's on-chain ----------
+const explorer = (path) => `https://explorer.solana.com/${path}?cluster=custom&customUrl=${encodeURIComponent(sol.ROLLUP)}`;
+function drawTabs() { document.querySelector('#tab [data-v=best]').textContent = round?.chain ? 'Most chips' : 'Best sells today'; }
+function drawProof() {
+  const on = !!round?.chain;
+  $('chainTag').textContent = on ? `Round ${fmt(round.n)} · live on Solana devnet with MagicBlock` : round ? "Practice round. The chain isn't answering right now" : '';
+  $('txLink').hidden = !on || !lastSig; if (lastSig) $('txLink').href = explorer('tx/' + lastSig);
+  $('tableLink').hidden = !on; $('tableLink').href = explorer('address/' + sol.TABLE);
+}
+let theme = null;
+function applyTheme() {
+  const next = themeFor(round?.n ?? (+round?.id.split('-')[1] || 0));
+  if (theme === next) return;
+  theme = next;
+  for (const [k, v] of Object.entries(theme.colors)) document.documentElement.style.setProperty('--' + k, v);
+  document.querySelector('meta[name=theme-color]').content = theme.colors.bg;
+  readColors(); $('themeName').textContent = theme.name;
 }
 
 // ---------- past rounds and the fairness check ----------
@@ -227,13 +286,17 @@ function drawPast() {
   }));
 }
 function check(h) {
+  // On-chain rounds: the key must match the fingerprint, and key + MagicBlock's
+  // randomness must give the chart. Practice rounds: the seed is the key.
+  let seedOk = true;
+  if (h.key) { const b = new Uint8Array(64); b.set(sol.unhex(h.key)); b.set(sol.unhex(h.vrf), 32); seedOk = sha256Hex(b) === h.seed; }
   const r = buildRound(h.seed), saw = seen.get(h.id);
-  const ok = sha256Hex(h.seed) === h.commit && Math.abs(show(r.peak) - h.peak) < 0.011 && (!saw || saw === h.commit);
+  const ok = seedOk && sha256Hex(h.key ? sol.unhex(h.key) : h.seed) === h.commit && Math.abs(show(r.peak) - h.peak) < 0.011 && (!saw || saw === h.commit);
   put('ckTitle', ok ? `Checks out: peaked at ${fx(h.peak)}` : 'This round does not match');
   put('ckText', !ok ? "The key doesn't produce the round you were shown."
     : (saw ? 'Your phone saved this fingerprint before the round started, and it still matches. ' : "The key matches the fingerprint. You weren't watching when this round started, so your phone can't confirm when it was locked. ")
-      + `Your phone just rebuilt the whole chart from the key: it ran ${(r.end * TICK_MS / 1000).toFixed(1)} seconds.`);
-  put('ckCommit', h.commit); put('ckSeed', h.seed);
+      + `Your phone just rebuilt the whole chart from ${h.key ? "the key and MagicBlock's randomness" : 'the key'}: it ran ${(r.end * TICK_MS / 1000).toFixed(1)} seconds.`);
+  put('ckCommit', h.commit); put('ckSeed', h.key || h.seed); put('ckVrf', h.vrf || 'Not used in practice rounds');
   $('checkBox').showModal();
   const cv = $('ckChart'), d = devicePixelRatio || 1, w = cv.clientWidth, ht = 120, g = cv.getContext('2d');
   cv.width = w * d; cv.height = ht * d; g.scale(d, d);
@@ -281,7 +344,7 @@ function frame(t) {
   }
   if (rugged) cs.push({ o: last, c: cur, h: last, l: cur, rug: true });
 
-  const plotW = W - AX, top = 14, bot = H - RUG - 10;
+  const plotW = W - AX, top = 52, bot = H - RUG - 10;
   const slots = Math.max(18, Math.min(34, cs.length + 4)), sw = plotW / slots;
   const from = Math.max(0, cs.length - slots + 2), vis = cs.slice(from);
   let a = Math.min(...vis.map((c) => c.l)), b = Math.max(...vis.map((c) => c.h));
@@ -319,7 +382,7 @@ function frame(t) {
   // where people sold
   const place = (s) => [X(0) - sw / 2 + (s.i / TPC) * sw, Y(s.x)];
   for (const s of crowd.sells) { if (s.name === me?.name) continue; const [x, y] = place(s); if (x < 0) continue; g.fillStyle = C.ink; g.strokeStyle = C.card; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill(); g.stroke(); }
-  if (sold?.i) { const [x, y] = place(sold); if (x > -20) { g.fillStyle = C.gold; g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x - 6, y - 15); g.lineTo(x + 6, y - 15); g.fill(); g.font = '700 15px BC,sans-serif'; g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = C.card; const ty = Math.max(10, y - 25), tx = Math.max(34, x); g.strokeText('You sold', tx, ty); g.fillText('You sold', tx, ty); } }
+  if (sold?.i) { const [x, y] = place(sold); if (x > -20) { g.fillStyle = C.gold; g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x - 6, y - 15); g.lineTo(x + 6, y - 15); g.fill(); g.font = '700 15px BC,sans-serif'; g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = C.card; const ty = Math.max(12, y - 25), tx = Math.max(34, x); g.strokeText('You sold', tx, ty); g.fillText('You sold', tx, ty); } }
   g.restore();
 
   // my entry line
@@ -336,13 +399,20 @@ function frame(t) {
     g.beginPath(); g.roundRect(plotW + 2, y - 11, AX - 4, 22, 5); g.fill();
     g.fillStyle = '#1a1012'; g.font = '700 15px BC,sans-serif'; g.textAlign = 'center'; g.fillText(cur >= 100 ? cur.toFixed(1) + 'x' : fx(cur), plotW + AX / 2, y + 0.5);
   }
+  // the mascot rides the newest candle, and goes down with it
+  if (theme && ph !== 'none') {
+    const n = view === 'line' ? (ps.length - 1) / TPC - 0.5 : cs.length - 1;
+    const mx = Math.min(plotW - 20, Math.max(22, X(Math.max(0, n)))), sz = 42;
+    const bob = calm ? 0 : Math.sin(t / 260) * 1.6, spin = rugged && !calm ? fall * 2.6 : ph === 'live' ? Math.max(-0.22, Math.min(0.22, (disp - last) * -1.5)) : 0;
+    const img = mascot(theme, look.hat), my = Math.min(bot, Math.max(top, Y(cur)));
+    if (img?.complete && img.naturalWidth) { g.save(); g.translate(mx, my - sz / 2 + 3 + bob); g.rotate(spin); g.drawImage(img, -sz / 2, -sz / 2, sz, sz); g.restore(); }
+  }
   // the rug: yanked away when it's over, rolled back in for the next one
   let rx = 0;
   if (rugged) rx = -W * 1.1 * Math.min(1, ((t - rugT) / 420) ** 2);
   else if (ph === 'bet' && round) rx = -W * Math.max(0, 1 - Math.max(0, now() - round.betAt) / 700) ** 3;
   if (rx > -W) carpet(rx, H - RUG, W);
 }
-requestAnimationFrame(frame);
 
 // ---------- sound ----------
 let actx;
@@ -360,6 +430,11 @@ const boom = () => { tone(300, 0, 0.7, 0.3, 'sawtooth', 30); tone(90, 0.05, 0.6,
 addEventListener('pointerdown', ac, { once: true });
 
 // ---------- start ----------
+const look = startLook({ calm, on: mem.get('fx') !== '0' });
+const drawFx = () => $('fx').setAttribute('aria-checked', look.on);
+$('fxName').textContent = look.label; drawFx();
+$('fx').onclick = () => { look.set(!look.on); mem.set('fx', look.on ? '1' : '0'); drawFx(); };
+applyTheme();
 $('bet').value = Math.max(10, +mem.get('bet') || 100);
-drawList(); connect(); refresh();
+drawList(); connect(); requestAnimationFrame(frame);
 if (!mem.get('hi')) { mem.set('hi', '1'); $('helpBox').showModal(); }

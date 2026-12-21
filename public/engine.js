@@ -28,8 +28,8 @@ const H0 = new Uint32Array(8);
   }
 }
 const W = new Uint32Array(64);
-export function sha256Words(str) {
-  const bytes = new TextEncoder().encode(str);
+export function sha256Words(data) { // text or bytes
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
   const len = bytes.length;
   const buf = new Uint8Array(((len + 9 + 63) >> 6) << 6);
   buf.set(bytes); buf[len] = 0x80;
@@ -60,14 +60,16 @@ export const sha256Hex = (s) =>
   Array.from(sha256Words(s), (w) => w.toString(16).padStart(8, '0')).join('');
 
 // ---------- the chart ----------
-// Chance the rug gets pulled on tick i. Low while it chops around at the start,
-// then higher once it is really running.
+// Chance the rug gets pulled on tick i, in thousandths. Low while it chops
+// around at the start, then higher once it is really running.
 export function rugChance(i) {
-  if (i === 1) return EDGE;
-  if (i <= 20) return 0.006;
-  if (i >= 36) return 0.022;
-  return 0.006 + (0.016 * (i - 20)) / 16;
+  if (i <= 1) return EDGE * 1000;
+  if (i <= 20) return 6;
+  if (i <= 35) return 6 + i - 20;
+  return 22;
 }
+// Whole numbers only, because the Solana program does this exact same check.
+const rugHit = (word, i) => (2 * word + 1) * 1000 < 2 * rugChance(i) * 4294967296;
 
 // Turns a seed into a full round.
 // Fairness rule: on every tick the average climb exactly pays for the rug risk
@@ -79,8 +81,8 @@ export function buildRound(seed) {
   for (let i = 1; ; i++) {
     const w = sha256Words(`${seed}:${i}`);
     const u = (n) => (w[n] + 0.5) / 4294967296;
-    const h = rugChance(i);
-    if (u(0) < h) return { prices, end: i, kind: 'rug', peak: Math.max(...prices) };
+    const h = rugChance(i) / 1000;
+    if (rugHit(w[0], i)) return { prices, end: i, kind: 'rug', peak: Math.max(...prices) };
     const z = Math.sqrt(-2 * Math.log(u(1))) * Math.cos(2 * Math.PI * u(2));
     const j = u(3) < DIP_P ? DIP : u(3) > 1 - PUMP_P ? PUMP : 1;
     p *= (Math.exp(SIGMA * z - (SIGMA * SIGMA) / 2) * j) / JUMP_MEAN;
