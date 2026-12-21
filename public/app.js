@@ -267,7 +267,7 @@ function drawProof() {
 }
 let theme = null;
 function applyTheme() {
-  const next = themeFor(round?.n ?? 0);
+  const next = themeFor(round?.n ?? (+round?.id.split('-')[1] || 0));
   if (theme === next) return;
   theme = next;
   for (const [k, v] of Object.entries(theme.colors)) document.documentElement.style.setProperty('--' + k, v);

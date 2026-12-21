@@ -1,7 +1,7 @@
 @font-face{font-family:BC;font-weight:500;src:url(fonts/bc-500.woff2) format("woff2");font-display:swap}
 @font-face{font-family:BC;font-weight:700;src:url(fonts/bc-700.woff2) format("woff2");font-display:swap}
 @font-face{font-family:BC;font-weight:800;src:url(fonts/bc-800.woff2) format("woff2");font-display:swap}
-:root{--bg:#1a1012;--card:#281a1c;--edge:#4a3236;--ink:#f6e9d6;--dim:#bfa79b;--up:#35c98b;--down:#ff4b45;--gold:#e8b04a;--rug:#a3283a;color-scheme:dark}
+:root{--bg:#1a1012;--card:#281a1c;--edge:#4a3236;--ink:#f6e9d6;--dim:#bfa79b;--up:#35c98b;--down:#ff4b45;--gold:#e8b04a;--rug:#a3283a;--btn:color-mix(in srgb,var(--edge) 72%,var(--bg));--line:color-mix(in srgb,var(--edge) 72%,#fff);--deep:color-mix(in srgb,var(--bg) 62%,#000);--pick:color-mix(in srgb,var(--edge) 88%,#fff);color-scheme:dark}
 *{box-sizing:border-box;margin:0}
 html{background:var(--bg);-webkit-text-size-adjust:100%}
 body{font:500 17px/1.35 BC,"Arial Narrow",sans-serif;color:var(--ink);background:var(--bg);-webkit-tap-highlight-color:transparent}
@@ -15,12 +15,12 @@ button{cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-se
 header{display:flex;align-items:center;gap:8px}
 h1{font-size:25px;font-weight:800;line-height:1;margin-right:auto;white-space:nowrap}
 h1 b{color:var(--gold);font-weight:800}
-.btn{background:#3a272a;border:1px solid #6b4a4f;border-bottom-width:3px;border-radius:10px;min-height:44px;padding:0 14px;font-weight:700}
+.btn{background:var(--btn);border:1px solid var(--line);border-bottom-width:3px;border-radius:10px;min-height:44px;padding:0 14px;font-weight:700}
 .btn:active,#go:active:not(:disabled){transform:translateY(2px);border-bottom-width:1px}
 .btn.small{min-height:40px;padding:0 11px;font-size:16px}
 .btn.full{width:100%;margin-top:16px}
-.switch{display:flex;align-items:center;gap:7px;background:#3a272a;border:1px solid #6b4a4f;border-bottom-width:3px;border-radius:10px;min-height:40px;padding:0 10px;font-size:16px;font-weight:700}
-.switch i{width:32px;height:18px;border-radius:9px;background:#120a0b;position:relative;box-shadow:inset 0 0 0 1px #6b4a4f}
+.switch{display:flex;align-items:center;gap:7px;background:var(--btn);border:1px solid var(--line);border-bottom-width:3px;border-radius:10px;min-height:40px;padding:0 10px;font-size:16px;font-weight:700}
+.switch i{width:32px;height:18px;border-radius:9px;background:var(--deep);position:relative;box-shadow:inset 0 0 0 1px var(--line)}
 .switch i:after{content:"";position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:50%;background:var(--dim);transition:transform .15s}
 .switch[aria-checked=true] i{background:var(--up)}
 .switch[aria-checked=true] i:after{transform:translateX(14px);background:#fff}
@@ -33,9 +33,9 @@ main{background:var(--card);border:1px solid var(--edge);border-radius:14px;over
 #price{font-size:54px;line-height:.95;font-weight:800}
 #price.up{color:var(--up)}#price.down{color:var(--down)}
 #status{color:var(--dim);font-size:17px;min-height:23px}
-.seg{display:flex;background:#120a0b;border:1px solid #6b4a4f;border-radius:10px;padding:3px}
+.seg{display:flex;background:var(--deep);border:1px solid var(--line);border-radius:10px;padding:3px}
 .seg button{border:0;background:none;border-radius:7px;min-height:38px;padding:0 11px;font-weight:700;color:var(--dim)}
-.seg button[aria-checked=true]{background:#5a3b40;color:var(--ink)}
+.seg button[aria-checked=true]{background:var(--pick);color:var(--ink)}
 .seg.wide button{flex:1}
 #stage{position:relative;height:clamp(230px,40dvh,400px)}
 #chart{width:100%;height:100%;display:block}
@@ -48,26 +48,26 @@ main{background:var(--card);border:1px solid var(--edge);border-radius:14px;over
 .lab strong.up{color:var(--up)}.lab strong.down{color:var(--down)}
 #amount{display:flex;gap:7px}
 #amount label{flex:1}
-#amount input{width:100%;height:46px;background:#120a0b;border:1px solid #6b4a4f;border-radius:10px;text-align:center;font-size:22px;font-weight:700}
+#amount input{width:100%;height:46px;background:var(--deep);border:1px solid var(--line);border-radius:10px;text-align:center;font-size:22px;font-weight:700}
 #amount.off{opacity:.45}
-#go{min-height:66px;border-radius:14px;border:0;border-bottom:4px solid #0006;font-size:27px;font-weight:800;background:var(--gold);color:#1a1012}
+#go{min-height:66px;border-radius:14px;border:0;border-bottom:4px solid #0006;font-size:27px;font-weight:800;background:var(--gold);color:var(--bg)}
 #go.sell{background:var(--up)}#go.sell.red{background:var(--down)}
-#go.wait{background:#5a3b40;color:var(--ink)}
-#go:disabled{background:#3a272a;color:var(--dim);cursor:default}
+#go.wait{background:var(--pick);color:var(--ink)}
+#go:disabled{background:var(--btn);color:var(--dim);cursor:default}
 #toast{color:#ffb0a8;min-height:23px;text-align:center}
 #list{list-style:none;padding:0;margin-top:8px}
-#list li{display:flex;gap:10px;padding:8px 4px;border-bottom:1px solid #3a272a}
+#list li{display:flex;gap:10px;padding:8px 4px;border-bottom:1px solid var(--btn)}
 #list li span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis}
 #list li.me span:first-child{color:var(--gold);font-weight:700}
 #list b{font-variant-numeric:tabular-nums;min-width:58px;text-align:right}
 #list .none{color:var(--dim)}
 .up{color:var(--up)}.down{color:var(--down)}
 footer{color:var(--dim);text-align:center;font-size:15px}
-dialog{margin:auto;width:min(500px,calc(100vw - 28px));max-height:88dvh;overflow:auto;background:var(--card);color:var(--ink);border:1px solid #6b4a4f;border-radius:16px;padding:20px}
+dialog{margin:auto;width:min(500px,calc(100vw - 28px));max-height:88dvh;overflow:auto;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:16px;padding:20px}
 dialog::backdrop{background:#0b0607cc}
 dialog h2{font-size:28px;font-weight:800;line-height:1.1;margin-bottom:10px}dialog h3{font-size:20px;margin:16px 0 4px}
 dialog p{margin-top:8px}.steps{padding-left:22px}.steps li{margin-bottom:8px}.steps b{color:var(--gold)}
-#ckChart{width:100%;height:120px;background:#120a0b;border-radius:10px}
+#ckChart{width:100%;height:120px;background:var(--deep);border-radius:10px}
 dl dt{color:var(--dim);margin-top:12px}dl dd{margin:0;overflow-wrap:anywhere;font:13px/1.4 ui-monospace,monospace}
 @media (prefers-reduced-motion:no-preference){
  .shake{animation:shake .45s}

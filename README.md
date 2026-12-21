@@ -4,13 +4,29 @@ A live candle chart that dips, fakes you out and mostly climbs, until it rugs. B
 
 Built for Solana Blitz v11, "Play the Market".
 
-**Status: practice chips only, and not on-chain yet.** Rounds run on a server. The MagicBlock program is the next step.
+**Live on Solana devnet.** Play: https://chartrugger.vercel.app (no wallet, no SOL, practice chips only)
+
+## How it uses MagicBlock
+
+- **Ephemeral Rollup:** one shared table account is delegated to a MagicBlock rollup. Every price, buy and sell is a real transaction there: about 20 ms, zero fees, signed by a throwaway key in the player's browser.
+- **VRF:** each round mixes the server's locked key with MagicBlock randomness, so neither side alone decides the chart.
+- **Back to Solana:** the table's state can be committed back to devnet with the `save` instruction.
+
+| | |
+| --- | --- |
+| Program | [`A4BUV8jPwuzcsUka8AmvbHYky2XfbnMBerXPeDbMrHEG`](https://explorer.solana.com/address/A4BUV8jPwuzcsUka8AmvbHYky2XfbnMBerXPeDbMrHEG?cluster=devnet) |
+| Table | [`DAAxhdrfhzNtCkAuU2fAMKaHt1PT56eo5icXntLPLGcd`](https://explorer.solana.com/address/DAAxhdrfhzNtCkAuU2fAMKaHt1PT56eo5icXntLPLGcd?cluster=devnet) |
+| Rollup | `https://devnet-us.magicblock.app` |
 
 ## Is it fair?
 
 - **No plan beats another.** On every tick, the average climb exactly pays for the chance of a rug on that tick. The only edge is a 3% chance of an instant rug, so players get back 97% on average. `npm test` checks this with 60,000 rounds and 8 strategies.
-- **Rounds are locked first.** The SHA-256 fingerprint of a round's key is shown before buy-ins close and the key is shown after. The browser rebuilds the chart from the key with the same code the server used (`public/engine.js`).
-- **What that doesn't cover:** whoever holds the server secret could work out future rounds. That is fine for practice chips and not fine for real money.
+- **The rug can't be faked.** The server posts its key's fingerprint before it knows MagicBlock's randomness. To end a round it must show the key, and the program re-runs the rug check for every tick. End it one tick early or late and the transaction fails.
+- **Anyone can check a round.** Tap a past round and the browser rebuilds the chart from the key and the randomness.
+
+**What that doesn't cover, honestly:** the program checks when the rug lands, but not each price on the way (the browser checks those after the round). The server knows a round's ending once the randomness arrives. Both are fine for practice chips and would have to change before real money.
+
+If the rollup doesn't answer, the game switches to clearly labeled practice rounds run by the server.
 
 ## Run it
 
@@ -26,13 +42,19 @@ No packages to install. Needs Node 20 or newer.
 | Name | Needed? | What it does |
 | --- | --- | --- |
 | `GAME_SECRET` | Yes, when hosted | Long random text that every round is made from. Never share it. |
-| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | Recommended | Upstash Redis, so the feed and leaderboard are shared and survive restarts. |
+| `CHAIN` | No | Set to `off` to play practice rounds only. |
+| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | No | Upstash Redis, for the practice rounds' feed and leaderboard. On-chain rounds don't need it. |
 
 ## Where things are
 
 - `public/engine.js`: the chart maths
 - `public/app.js`: the game screen
-- `lib/rounds.js`: which round is on right now
-- `lib/game.js`: buying, selling, balances
+- `programs/chart-rugger`: the Solana program
+- `public/chain.js`: builds and sends its transactions
+- `lib/live.js`: runs the on-chain table while someone is watching
+- `public/look.js`: seasons and mascots
+- `scripts/`: table setup, a full test round, and a two-browser play test
+- `lib/rounds.js`: practice rounds
+- `lib/game.js`: practice buying, selling, balances
 - `lib/store.js`: sells feed and leaderboard
 - `api/`: what the browser talks to

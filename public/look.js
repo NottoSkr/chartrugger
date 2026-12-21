@@ -13,7 +13,9 @@ export const THEMES = [
   { id: 'goose', name: 'Unhinged Goose', art: goose, hat: [35, 13, -14], colors: { bg: '#0e141c', card: '#18222e', edge: '#33465b', gold: '#ffad42', rug: '#a8442a' } },
 ];
 export const ROUNDS_EACH = 4;
-export const themeFor = (n) => THEMES[Math.floor(n / ROUNDS_EACH) % THEMES.length];
+// Add ?mascot=2 or ?season=halloween to the address to preview one.
+const forced = THEMES[new URLSearchParams(location.search).get('mascot') ?? -1];
+export const themeFor = (n) => forced || THEMES[Math.floor(n / ROUNDS_EACH) % THEMES.length];
 const HATS = {
   santa: `<path d="M-13 1q2-17 15-17q9 0 13 11l-5 1q-2-3-4-3l2 8z" fill="#e23a3a"/><circle cx="13" cy="-4" r="4" fill="#fff"/><rect x="-15" y="-2" width="27" height="7" rx="3.500" fill="#fff"/>`,
   party: `<path d="M-10 3L0-18L10 3z" fill="#7d5cff"/><path d="M-7-3h14M-4-9h8" stroke="#ffd84f" stroke-width="3"/><circle cy="-18" r="3.500" fill="#ff5d8f"/>`,
