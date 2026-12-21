@@ -3,8 +3,10 @@
 //! How a round works:
 //! 1. The server locks its secret key by posting only the key's fingerprint.
 //! 2. MagicBlock VRF adds randomness nobody controls. Buy-ins open after that.
-//! 3. Prices are posted 4 times a second. Players buy and sell straight on the rollup.
-//! 4. The server shows its key. This program re-runs the rug check for every
+//! 3. Buy-ins close. How many people are in sets how long rounds tend to last and
+//!    how high they can go (see rules.rs).
+//! 4. Prices are posted 4 times a second. Players sell or double down straight on the rollup.
+//! 5. The server shows its key. This program re-runs the rug check for every
 //!    tick, so the round can only end on the tick that was locked in.
 //!
 //! Chips are practice chips. There is no SOL or token in or out.
@@ -23,7 +25,7 @@ use ephemeral_rollups_sdk::vrf::{
 use solana_sha256_hasher::hashv;
 
 pub mod rules;
-use rules::{first_rug, round_key, MAX_TICKS};
+use rules::{first_rug, max_ticks, moon_price, round_key};
 
 declare_id!("A4BUV8jPwuzcsUka8AmvbHYky2XfbnMBerXPeDbMrHEG");
 
@@ -38,7 +40,8 @@ pub const MIN_BUY_SECS: i64 = 5;
 pub const STALE_SECS: i64 = 4;
 /// An unanswered randomness request can be retried after this long.
 pub const VRF_RETRY_SECS: i64 = 8;
-pub const MOON: u32 = 10_000; // 100.00x
+/// Holdings are kept in thousandths of a chip so small buys at high prices stay exact.
+pub const MILLI: u64 = 1000;
 
 pub const IDLE: u8 = 0;
 pub const DRAWING: u8 = 1;
@@ -132,17 +135,17 @@ pub mod chart_rugger {
         if let Some(s) = t.seats.iter_mut().find(|s| s.player == me) {
             require!(s.bet == 0 && s.chips < MIN_BET, Oops::StillHasChips);
             s.chips = START_CHIPS;
-            s.seen = round;
+            s.seen = round as u32;
             return Ok(());
         }
         // Empty seat first, otherwise whoever has been gone the longest.
         let s = t
             .seats
             .iter_mut()
-            .filter(|s| s.player == Pubkey::default() || (s.bet == 0 && s.seen + 5 < round))
+            .filter(|s| s.player == Pubkey::default() || (s.bet == 0 && (s.seen as u64) + 5 < round))
             .min_by_key(|s| if s.player == Pubkey::default() { 0 } else { s.seen + 1 })
             .ok_or(Oops::TableFull)?;
-        *s = Seat { player: me, chips: START_CHIPS, seen: round, ..bytemuck::Zeroable::zeroed() };
+        *s = Seat { player: me, chips: START_CHIPS, seen: round as u32, ..bytemuck::Zeroable::zeroed() };
         Ok(())
     }
 
@@ -152,12 +155,33 @@ pub mod chart_rugger {
         let t = &mut ctx.accounts.table.load_mut()?;
         require!(t.status == BUYING && t.round == round, Oops::NotNow);
         let s = t.seats.iter_mut().find(|s| s.player == me).ok_or(Oops::NoSeat)?;
-        require!(s.bet == 0 && s.sold_round != round, Oops::AlreadyIn);
+        require!(s.bet == 0 && s.sold_round as u64 != round, Oops::AlreadyIn);
         require!(chips >= MIN_BET && chips <= s.chips, Oops::BadAmount);
         s.chips -= chips;
-        s.bet = chips;
-        s.seen = round;
+        s.bet = chips.checked_mul(MILLI).ok_or(Oops::BadAmount)?;
+        s.cost = u32::try_from(chips).map_err(|_| Oops::BadAmount)?;
+        s.seen = round as u32;
         t.buys += 1;
+        Ok(())
+    }
+
+    /// Double down: put in as many chips again, at the price on the table right now.
+    /// `cost` is what the player thinks they have in, so a repeated tap can't double twice.
+    pub fn double(ctx: Context<Play>, round: u64, cost: u32) -> Result<()> {
+        let me = ctx.accounts.player.key();
+        let now = Clock::get()?.unix_timestamp;
+        let t = &mut ctx.accounts.table.load_mut()?;
+        require!(t.status == LIVE && t.round == round && t.tick > 0, Oops::NotNow);
+        require!(now - t.tick_at <= STALE_SECS, Oops::StalePrice);
+        let price = t.price as u64;
+        let s = t.seats.iter_mut().find(|s| s.player == me).ok_or(Oops::NoSeat)?;
+        require!(s.bet > 0, Oops::NotIn);
+        require!(s.cost == cost, Oops::NotNow);
+        let chips = cost as u64;
+        require!(chips <= s.chips, Oops::BadAmount);
+        s.chips -= chips;
+        s.bet = s.bet.checked_add(chips * MILLI * 100 / price).ok_or(Oops::BadAmount)?;
+        s.cost = cost.checked_mul(2).ok_or(Oops::BadAmount)?;
         Ok(())
     }
 
@@ -166,7 +190,7 @@ pub mod chart_rugger {
         let me = ctx.accounts.player.key();
         let now = Clock::get()?.unix_timestamp;
         let t = &mut ctx.accounts.table.load_mut()?;
-        require!(t.status == LIVE && t.round == round, Oops::NotNow);
+        require!(t.status == LIVE && t.round == round && t.tick > 0, Oops::NotNow);
         require!(now - t.tick_at <= STALE_SECS, Oops::StalePrice);
         let (price, tick) = (t.price, t.tick);
         let s = t.seats.iter_mut().find(|s| s.player == me).ok_or(Oops::NoSeat)?;
@@ -174,16 +198,23 @@ pub mod chart_rugger {
         s.cash_out(price, tick, round)
     }
 
+    /// Closes buy-ins and opens the chart. The crowd is final from here.
+    pub fn start(ctx: Context<Operate>, round: u64) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let t = &mut ctx.accounts.table.load_mut()?;
+        require!(t.round == round && t.status == BUYING, Oops::NotNow);
+        require!(now - t.opened_at >= MIN_BUY_SECS, Oops::NotNow);
+        t.status = LIVE;
+        t.tick_at = now;
+        Ok(())
+    }
+
     /// The server posts the next price.
     pub fn tick(ctx: Context<Operate>, round: u64, tick: u32, price: u32) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let t = &mut ctx.accounts.table.load_mut()?;
-        require!(t.round == round && matches!(t.status, BUYING | LIVE), Oops::NotNow);
-        require!(tick > t.tick && tick < MAX_TICKS && price > 0, Oops::NotNow);
-        if t.status == BUYING {
-            require!(now - t.opened_at >= MIN_BUY_SECS, Oops::NotNow);
-            t.status = LIVE;
-        }
+        require!(t.round == round && t.status == LIVE, Oops::NotNow);
+        require!(tick > t.tick && tick < max_ticks(t.buys) && price > 0, Oops::NotNow);
         t.tick = tick;
         t.price = price;
         t.peak = t.peak.max(price);
@@ -196,22 +227,22 @@ pub mod chart_rugger {
     pub fn finish(ctx: Context<Operate>, round: u64, end: u32, price: u32, server_key: [u8; 32]) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let t = &mut ctx.accounts.table.load_mut()?;
-        require!(t.round == round && matches!(t.status, BUYING | LIVE), Oops::NotNow);
-        require!(t.status == LIVE || now - t.opened_at >= MIN_BUY_SECS, Oops::NotNow);
-        require!(end > t.tick && end <= MAX_TICKS, Oops::WrongEnd);
+        require!(t.round == round && t.status == LIVE, Oops::NotNow);
+        require!(end > t.tick && end <= max_ticks(t.buys), Oops::WrongEnd);
         require!(hashv(&[&server_key]).to_bytes() == t.fingerprint, Oops::WrongKey);
-        match first_rug(&round_key(&server_key, &t.vrf), end) {
+        match first_rug(&round_key(&server_key, &t.vrf), end, t.buys) {
             Some(i) => {
                 require!(i == end, Oops::WrongEnd);
                 t.status = RUGGED;
                 t.price = 0;
                 for s in t.seats.iter_mut() {
                     s.bet = 0;
+                    s.cost = 0;
                 }
             }
             None => {
                 // No rug yet: only a moon can end it, and everyone still in gets paid.
-                require!(price >= MOON || end == MAX_TICKS, Oops::WrongEnd);
+                require!(price >= moon_price(t.buys) || end == max_ticks(t.buys), Oops::WrongEnd);
                 t.status = MOONED;
                 t.price = price;
                 t.peak = t.peak.max(price);
@@ -344,21 +375,25 @@ pub struct Table {
 pub struct Seat {
     pub player: Pubkey,
     pub chips: u64,       // 32
-    pub bet: u64,         // 40
-    pub seen: u64,        // 48 last round they played
-    pub sold_round: u64,  // 56
-    pub sold_bet: u64,    // 64
+    pub bet: u64,         // 40 what they hold, in thousandths of a chip at 1.00x
+    pub seen: u32,        // 48 last round they played
+    pub cost: u32,        // 52 chips they've put in this round
+    pub sold_round: u32,  // 56
+    pub sold_cost: u32,   // 60 chips they had put in when they sold
+    pub sold_pay: u64,    // 64 chips they got back
     pub sold_price: u32,  // 72
     pub sold_tick: u32,   // 76
 }
 
 impl Seat {
     fn cash_out(&mut self, price: u32, tick: u32, round: u64) -> Result<()> {
-        let pay = self.bet.checked_mul(price as u64).ok_or(Oops::BadAmount)? / 100;
+        let pay = (self.bet as u128 * price as u128 / (MILLI * 100) as u128) as u64;
         self.chips = self.chips.checked_add(pay).ok_or(Oops::BadAmount)?;
-        self.sold_bet = self.bet;
+        self.sold_cost = self.cost;
+        self.sold_pay = pay;
         self.bet = 0;
-        self.sold_round = round;
+        self.cost = 0;
+        self.sold_round = round as u32;
         self.sold_price = price;
         self.sold_tick = tick;
         Ok(())

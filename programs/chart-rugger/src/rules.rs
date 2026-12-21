@@ -2,15 +2,27 @@
 //! Whole numbers only, and it matches `rugAt` in public/engine.js.
 use solana_sha256_hasher::hashv;
 
-pub const MAX_TICKS: u32 = 480;
+/// How much rug risk is left with this many people in, in percent.
+/// 5% less for each extra person, down to 55% at 10 people.
+pub fn risk_left(crowd: u32) -> u64 {
+    100 - 5 * (crowd.clamp(1, 10) - 1) as u64
+}
+/// Longest a round can last.
+pub fn max_ticks(crowd: u32) -> u32 {
+    (48_000 / risk_left(crowd)) as u32
+}
+/// Price where everyone gets sold automatically: 100x per person, up to 1,000x.
+pub fn moon_price(crowd: u32) -> u32 {
+    10_000 * crowd.clamp(1, 10)
+}
 
-/// Chance of a rug on tick `i`, in thousandths.
-pub fn rug_chance(i: u32) -> u64 {
+/// Chance of a rug on tick `i`, out of 100,000.
+pub fn rug_chance(i: u32, crowd: u32) -> u64 {
     match i {
-        0 | 1 => 30,
-        2..=20 => 6,
-        21..=35 => (6 + i - 20) as u64,
-        _ => 22,
+        0 | 1 => 3000,
+        2..=20 => 6 * risk_left(crowd),
+        21..=35 => (6 + i - 20) as u64 * risk_left(crowd),
+        _ => 22 * risk_left(crowd),
     }
 }
 
@@ -26,7 +38,7 @@ pub fn round_key(server_key: &[u8; 32], vrf: &[u8; 32]) -> [u8; 64] {
     out
 }
 
-pub fn rug_at(key: &[u8; 64], i: u32) -> bool {
+pub fn rug_at(key: &[u8; 64], i: u32, crowd: u32) -> bool {
     let mut buf = [0u8; 10];
     let (mut n, mut p) = (i, buf.len());
     loop {
@@ -39,12 +51,12 @@ pub fn rug_at(key: &[u8; 64], i: u32) -> bool {
     }
     let h = hashv(&[key, b":", &buf[p..]]).to_bytes();
     let w = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as u64;
-    (2 * w + 1) * 1000 < 2 * rug_chance(i) * (1u64 << 32)
+    (2 * w + 1) * 100_000 < 2 * rug_chance(i, crowd) * (1u64 << 32)
 }
 
 /// First tick in 1..=end where the rug is pulled, if any.
-pub fn first_rug(key: &[u8; 64], end: u32) -> Option<u32> {
-    (1..=end).find(|i| rug_at(key, *i))
+pub fn first_rug(key: &[u8; 64], end: u32, crowd: u32) -> Option<u32> {
+    (1..=end).find(|i| rug_at(key, *i, crowd))
 }
 
 #[cfg(test)]
@@ -52,12 +64,10 @@ mod tests {
     use super::*;
     #[test]
     fn matches_javascript() {
-        // Printed by test/engine.test.js from the same inputs.
-        let key = round_key(&[7u8; 32], &[9u8; 32]);
-        println!("{} {:?}", core::str::from_utf8(&key).unwrap(), first_rug(&key, MAX_TICKS));
         for s in 0..200u8 {
             let k = round_key(&[s; 32], &[9u8; 32]);
-            println!("RUG {} {}", s, first_rug(&k, MAX_TICKS).unwrap_or(0));
+            let crowd = s as u32 % 14;
+            println!("RUG {} {} {}", s, crowd, first_rug(&k, max_ticks(crowd), crowd).unwrap_or(0));
         }
     }
 }

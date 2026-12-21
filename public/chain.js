@@ -51,8 +51,10 @@ const play = (me) => [s(me), a(TABLE, true)];
 export const sit = (me) => [ix('sit', play(me))];
 export const buy = (me, round, chips) => [ix('buy', play(me), u64(round), u64(chips))];
 export const sell = (me, round) => [ix('sell', play(me), u64(round))];
+export const double = (me, round, cost) => [ix('double', play(me), u64(round), u32(cost))];
+export const start = (op, round) => [ix('start', play(op), u64(round))];
 export const tick = (op, round, i, price) => [ix('tick', play(op), u64(round), u32(i), u32(price))];
-export const finish = (op, round, end, price, key) => [units(1_000_000), ix('finish', play(op), u64(round), u32(end), u32(price), key)];
+export const finish = (op, round, end, price, key) => [units(1_400_000), ix('finish', play(op), u64(round), u32(end), u32(price), key)];
 export const open = (op, round, fingerprint) => [units(400_000), ix('open',
   [s(op, true), a(TABLE, true), a(QUEUE, true), a(IDENTITY), a(VRF), a(SLOT_HASHES), a(SYSTEM)], u64(round), fingerprint)];
 export const save = (op) => [ix('save', [s(op, true), a(TABLE, true), a(MAGIC), a(MAGIC_CONTEXT, true)])];
@@ -125,7 +127,7 @@ export function readTable(d) {
   for (let o = 184; o + 80 <= d.length; o += 80) {
     const p = d.subarray(o, o + 32);
     if (p.every((x) => x === 0)) continue;
-    seats.push({ player: b58(p), chips: n64(o + 32), bet: n64(o + 40), seen: n64(o + 48), soldRound: n64(o + 56), soldBet: n64(o + 64), soldPrice: v.getUint32(o + 72, true) / 100, soldTick: v.getUint32(o + 76, true) });
+    seats.push({ player: b58(p), chips: n64(o + 32), held: n64(o + 40) / 1000, seen: v.getUint32(o + 48, true), bet: v.getUint32(o + 52, true), soldRound: v.getUint32(o + 56, true), soldCost: v.getUint32(o + 60, true), soldPay: n64(o + 64), soldPrice: v.getUint32(o + 72, true) / 100, soldTick: v.getUint32(o + 76, true) });
   }
   return {
     operator: b58(d.subarray(8, 40)), fingerprint: hex(d.subarray(40, 72)), vrf: hex(d.subarray(72, 104)), serverKey: hex(d.subarray(104, 136)),

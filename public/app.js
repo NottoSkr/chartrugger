@@ -1,4 +1,4 @@
-import { buildRound, sha256Hex, show, TICK_MS, TICKS_PER_CANDLE as TPC } from './engine.js';
+import { buildRound, sha256Hex, show, TICK_MS, TICKS_PER_CANDLE as TPC, moonAt } from './engine.js';
 import * as sol from './chain.js';
 import { nameFor } from './names.js';
 import { startLook, themeFor, mascot } from './look.js';
@@ -31,8 +31,10 @@ const er = sol.rpc(sol.ROLLUP);
 let me = null;          // { name, bal, open, last }
 let round = null;       // the round on screen
 let offset = 0;         // server clock minus this phone's clock
+let doubling = false;   // a 2× is on its way
 let busy = false, queued = false, online = false;
 let sold = null;        // my sell in this round
+let soldAvg = 1;        // my average buy price when I sold
 let lost = 0;           // what I lost in this round
 let crowd = { buys: 0, sells: [], best: [], top: [] };
 let lastSig = null;     // my latest transaction, for the explorer link
@@ -49,14 +51,14 @@ const inRound = () => me?.open && round && me.open.round === round.id;
 async function chainMe() {
   const w = await wallet, t = await er.table();
   const s = t?.seats.find((x) => x.player === w.key);
-  me = { name: nameFor(w.key), chain: true, seat: !!s, bal: s ? s.chips : 1000, open: s?.bet ? { round: 'c' + t.round, bet: s.bet } : null,
-    last: s?.soldRound ? { round: 'c' + s.soldRound, x: s.soldPrice, bet: s.soldBet, pay: Math.floor(s.soldBet * Math.round(s.soldPrice * 100) / 100), i: s.soldTick } : null };
+  me = { name: nameFor(w.key), chain: true, seat: !!s, bal: s ? s.chips : 1000, open: s?.bet ? { round: 'c' + t.round, bet: s.bet, held: s.held } : null,
+    last: s?.soldRound ? { round: 'c' + s.soldRound, x: s.soldPrice, bet: s.soldCost, pay: s.soldPay, i: s.soldTick } : null };
   return me;
 }
 async function chainDo(path, body) {
   const w = await wallet, n = round?.n;
   if (path === 'me') return chainMe();
-  const ixs = path === 'sell' ? sol.sell(w.key, n) : path === 'refill' ? sol.sit(w.key)
+  const ixs = path === 'sell' ? sol.sell(w.key, n) : path === 'double' ? sol.double(w.key, n, body.cost) : path === 'refill' ? sol.sit(w.key)
     : [...(me?.seat ? [] : sol.sit(w.key)), ...sol.buy(w.key, n, Math.floor(body.bet))];
   const sig = await er.send(w, ixs);
   await er.confirm(sig);
@@ -84,7 +86,7 @@ async function call(path, body = {}) {
   return d;
 }
 let toastT;
-function toast(msg) { $('toast').textContent = msg; clearTimeout(toastT); toastT = setTimeout(() => { $('toast').textContent = ''; }, 4500); }
+function toast(msg, good) { $('toast').textContent = msg; $('toast').className = good ? 'up' : ''; clearTimeout(toastT); toastT = setTimeout(() => { $('toast').textContent = ''; }, 4500); }
 
 async function refresh() { try { await call('me'); } catch (e) { toast(e.message); } paint(); }
 
@@ -118,7 +120,7 @@ function connect() {
   on('end', (d) => {
     if (!round) return;
     round.end = d; rugT = performance.now();
-    if (!history.some((h) => h.id === round.id)) history = [{ id: round.id, peak: d.peak, kind: d.kind, seed: d.seed, commit: round.commit, key: d.key, vrf: d.vrf }, ...history].slice(0, 20);
+    if (!history.some((h) => h.id === round.id)) history = [{ id: round.id, peak: d.peak, kind: d.kind, seed: d.seed, commit: round.commit, key: d.key, vrf: d.vrf, crowd: d.crowd }, ...history].slice(0, 20);
     drawPast();
     const had = inRound();
     if (d.kind === 'rug') {
@@ -151,6 +153,7 @@ async function sell() {
   if (busy) return;
   busy = true; paint();
   const id = round.id, bet = me.open.bet;
+  soldAvg = bet / me.open.held;
   try {
     const d = await call('sell', { round: id });
     if (round.id === id) {
@@ -167,6 +170,15 @@ async function sell() {
   }
   busy = false; paint();
 }
+async function double() {
+  if (doubling || busy || !inRound()) return;
+  doubling = true; paint();
+  const bet = me.open.bet;
+  try { await call('double', { cost: bet, round: round.id }); toast(`Doubled. You have ${fmt(bet * 2)} chips in.`, true); chime([392, 523]); navigator.vibrate?.(30); }
+  catch (e) { toast(round.end ? 'Too late. It rugged first.' : e.message); if (!sold && !round.end) await refresh(); }
+  doubling = false; paint();
+}
+$('double').onclick = () => { ac(); double(); };
 $('go').onclick = async () => {
   ac();
   const ph = phase();
@@ -211,13 +223,13 @@ function paint() {
   put('bal', me ? fmt(me.bal) : '…');
   put('price', ph === 'over' && round.end.kind === 'rug' ? '0.00x' : fx(p));
   $('price').className = 'num ' + (ph === 'over' && round.end.kind === 'rug' ? 'down' : ph === 'bet' || p === 1 ? '' : p > 1 ? 'up' : 'down');
-  const who = crowd.buys ? ` · ${crowd.buys} in` : '';
+  const who = crowd.buys ? ` · ${crowd.buys} in${round?.chain ? ` · top ${fmt(moonAt(crowd.buys))}x` : ''}` : '';
   put('status', !online ? 'Reconnecting…' : ph === 'bet' ? `Opens in ${secs}s${who}` : ph === 'live' ? `Live${who}` : ph === 'over' ? (round.end.kind === 'rug' ? 'Rugged. Next round soon' : 'Mooned. Next round soon') : 'Connecting…');
 
   const mid = $('mid');
   let label = '', val = '', cls = '';
   if (mine) {
-    const v = Math.floor(me.open.bet * (ph === 'bet' ? 1 : p)), g = v - me.open.bet;
+    const v = Math.floor(me.open.held * (ph === 'bet' ? 1 : p)), g = v - me.open.bet;
     if (ph === 'over' && round.end.kind === 'rug') { label = 'Lost'; val = '−' + fmt(me.open.bet); cls = 'down'; }
     else { label = `${fmt(me.open.bet)} in, now`; val = `${g < 0 ? '−' : '+'}${fmt(Math.abs(g))}`; cls = g < 0 ? 'down' : 'up'; }
   } else if (sold) { const g = sold.pay - sold.bet; label = `Sold at ${fx(sold.x)}`; val = `${g < 0 ? '−' : '+'}${fmt(Math.abs(g))}`; cls = g < 0 ? 'down' : 'up'; }
@@ -227,7 +239,7 @@ function paint() {
   let text, c = '', dis = false;
   const amt = betVal(), poor = me && !mine && me.bal < 10, bad = me && !poor && (amt < 10 || amt > me.bal);
   if (!me || !round || !online) { text = 'Connecting…'; dis = true; }
-  else if (mine && ph === 'live') { text = busy ? 'Selling…' : `SELL for ${fmt(me.open.bet * p)}`; c = 'sell' + (p < 1 ? ' red' : ''); dis = busy || round.prices.length < 2; }
+  else if (mine && ph === 'live') { text = busy ? 'Selling…' : `SELL for ${fmt(me.open.held * p)}`; c = 'sell' + (me.open.held * p < me.open.bet ? ' red' : ''); dis = busy || round.prices.length < 2; }
   else if (mine && ph === 'bet') { text = `You're in. Opens in ${secs}s`; dis = true; }
   else if (mine) { text = round.end.kind === 'rug' ? 'Rugged' : 'Sold at the moon'; dis = true; }
   else if (poor) { text = 'Get 1,000 new chips'; dis = busy; }
@@ -236,6 +248,13 @@ function paint() {
   else if (queued) { text = `Buying next round. Tap to cancel`; c = 'wait'; }
   else text = 'BUY next round';
   put('go', text); if (go.className !== c) go.className = c; go.disabled = dis;
+  // While you're in, the bet row turns into the double down button.
+  const dbl = mine && (ph === 'bet' || ph === 'live'), cant = dbl && me.open.bet > me.bal;
+  $('amount').hidden = dbl; $('double').hidden = !dbl;
+  if (dbl) {
+    put('double', doubling ? 'Doubling…' : cant ? 'Not enough chips to double' : ph === 'bet' ? '2× opens with the chart' : `2×  Double down: add ${fmt(me.open.bet)}`);
+    $('double').disabled = doubling || busy || cant || ph === 'bet' || round.prices.length < 2;
+  }
   const lock = mine || busy || poor;
   $('amount').classList.toggle('off', !!lock);
   document.querySelectorAll('#amount button,#amount input').forEach((b) => { b.disabled = !!lock; });
@@ -290,7 +309,7 @@ function check(h) {
   // randomness must give the chart. Practice rounds: the seed is the key.
   let seedOk = true;
   if (h.key) { const b = new Uint8Array(64); b.set(sol.unhex(h.key)); b.set(sol.unhex(h.vrf), 32); seedOk = sha256Hex(b) === h.seed; }
-  const r = buildRound(h.seed), saw = seen.get(h.id);
+  const r = buildRound(h.seed, h.crowd), saw = seen.get(h.id);
   const ok = seedOk && sha256Hex(h.key ? sol.unhex(h.key) : h.seed) === h.commit && Math.abs(show(r.peak) - h.peak) < 0.011 && (!saw || saw === h.commit);
   put('ckTitle', ok ? `Checks out: peaked at ${fx(h.peak)}` : 'This round does not match');
   put('ckText', !ok ? "The key doesn't produce the round you were shown."
@@ -387,10 +406,10 @@ function frame(t) {
 
   // my entry line
   if (inRound() || sold) {
-    const y0 = Y(1), y = Math.min(bot, Math.max(top, y0));
+    const avg = inRound() ? me.open.bet / me.open.held : sold ? soldAvg : 1, y0 = Y(avg), y = Math.min(bot, Math.max(top, y0));
     g.strokeStyle = C.gold; g.lineWidth = 1.5; g.setLineDash([6, 5]); g.beginPath(); g.moveTo(0, y); g.lineTo(plotW, y); g.stroke(); g.setLineDash([]);
     g.font = '700 14px BC,sans-serif'; g.textAlign = 'right'; g.lineWidth = 4; g.strokeStyle = C.card; g.fillStyle = C.gold;
-    const s = y0 > bot + 1 ? 'You bought 1.00x ↓' : 'You bought 1.00x'; g.strokeText(s, plotW - 6, y - 10); g.fillText(s, plotW - 6, y - 10);
+    const s = `${avg > 1.004 ? 'Your average' : 'You bought'} ${fx(avg)}${y0 > bot + 1 ? ' ↓' : ''}`; g.strokeText(s, plotW - 6, y - 10); g.fillText(s, plotW - 6, y - 10);
   }
   // price tag on the scale
   if (ph !== 'none') {

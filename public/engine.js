@@ -5,14 +5,18 @@ export const TICK_MS = 250;        // a new price 4 times a second
 export const TICKS_PER_CANDLE = 4; // 1 candle = 1 second
 export const BET_MS = 8000;        // time to buy in
 export const END_MS = 5000;        // time to look at the wreckage
-export const MOON = 100;           // at 100x everyone still in is sold automatically
-export const MAX_TICKS = 480;      // same thing if a round somehow lasts 2 minutes
+
+// More people in = longer rounds and a higher top. Same odds: less rug risk per
+// second, and a climb that slows down by exactly as much.
+const crew = (n) => Math.max(1, Math.min(10, n || 1));
+export const riskLeft = (n) => 100 - 5 * (crew(n) - 1);           // percent, 55 with 10 people
+export const moonAt = (n) => 100 * crew(n);                       // everyone still in is sold here
+export const maxTicks = (n) => Math.floor(48000 / riskLeft(n));   // or here, if it lasts this long
 export const EDGE = 0.03;          // chance of an instant rug = the whole house edge
 
 const SIGMA = 0.038;               // normal wobble per tick
 const DIP_P = 0.05, DIP = 0.85;    // sudden fake-out dump
 const PUMP_P = 0.035, PUMP = 1.18; // sudden god candle
-const JUMP_MEAN = DIP_P * DIP + PUMP_P * PUMP + (1 - DIP_P - PUMP_P);
 
 // ---------- SHA-256 (sync, so it can run once per tick) ----------
 const K = new Uint32Array(64);
@@ -60,35 +64,35 @@ export const sha256Hex = (s) =>
   Array.from(sha256Words(s), (w) => w.toString(16).padStart(8, '0')).join('');
 
 // ---------- the chart ----------
-// Chance the rug gets pulled on tick i, in thousandths. Low while it chops
+// Chance the rug gets pulled on tick i, out of 100,000. Low while it chops
 // around at the start, then higher once it is really running.
-export function rugChance(i) {
-  if (i <= 1) return EDGE * 1000;
-  if (i <= 20) return 6;
-  if (i <= 35) return 6 + i - 20;
-  return 22;
+export function rugChance(i, crowd) {
+  if (i <= 1) return EDGE * 100000;
+  return (i <= 20 ? 6 : i <= 35 ? i - 14 : 22) * riskLeft(crowd);
 }
 // Whole numbers only, because the Solana program does this exact same check.
-const rugHit = (word, i) => (2 * word + 1) * 1000 < 2 * rugChance(i) * 4294967296;
+const rugHit = (word, i, crowd) => (2 * word + 1) * 100000 < 2 * rugChance(i, crowd) * 4294967296;
 
 // Turns a seed into a full round.
 // Fairness rule: on every tick the average climb exactly pays for the rug risk
 // of that tick. So no plan (sell early, hold long, buy the dip in your head...)
 // is better than another; on average every plan gets back 97%.
-export function buildRound(seed) {
+export function buildRound(seed, crowd = 1) {
+  const slow = riskLeft(crowd) / 100, sigma = SIGMA * Math.sqrt(slow), dip = DIP_P * slow, pump = PUMP_P * slow;
+  const mean = dip * DIP + pump * PUMP + (1 - dip - pump), moon = moonAt(crowd), longest = maxTicks(crowd);
   const prices = [1];
   let p = 1;
   for (let i = 1; ; i++) {
     const w = sha256Words(`${seed}:${i}`);
     const u = (n) => (w[n] + 0.5) / 4294967296;
-    const h = rugChance(i) / 1000;
-    if (rugHit(w[0], i)) return { prices, end: i, kind: 'rug', peak: Math.max(...prices) };
+    const h = rugChance(i, crowd) / 100000;
+    if (rugHit(w[0], i, crowd)) return { prices, end: i, kind: 'rug', peak: Math.max(...prices) };
     const z = Math.sqrt(-2 * Math.log(u(1))) * Math.cos(2 * Math.PI * u(2));
-    const j = u(3) < DIP_P ? DIP : u(3) > 1 - PUMP_P ? PUMP : 1;
-    p *= (Math.exp(SIGMA * z - (SIGMA * SIGMA) / 2) * j) / JUMP_MEAN;
+    const j = u(3) < dip ? DIP : u(3) > 1 - pump ? PUMP : 1;
+    p *= (Math.exp(sigma * z - (sigma * sigma) / 2) * j) / mean;
     if (i > 1) p /= 1 - h;
     prices.push(p);
-    if (p >= MOON || i >= MAX_TICKS) return { prices, end: i, kind: 'moon', peak: Math.max(...prices) };
+    if (p >= moon || i >= longest) return { prices, end: i, kind: 'moon', peak: Math.max(...prices) };
   }
 }
 // The price everyone sees and gets paid at: always rounded DOWN to 2 decimals.

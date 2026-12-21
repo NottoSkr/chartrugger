@@ -20,7 +20,7 @@ test('live rounds: no leaks, no double sells, no fake balances', { timeout: 240_
   assert.equal((await post('me', { pid, save: fake })).bal, 1000);
   assert.equal((await post('sell', { pid })).code, 400);
 
-  let r, bal = 1000, sold = false, full = 0, bought = false;
+  let held = 100, r, bal = 1000, sold = false, full = 0, bought = false;
   const res = await fetch(url + 'stream'); let buf = '';
   const jobs = [];
   outer: for await (const c of res.body) {
@@ -45,11 +45,18 @@ test('live rounds: no leaks, no double sells, no fake balances', { timeout: 240_
       if (m[1] === 'tick') {
         assert.ok(d.now >= r.liveAt + d.i * TICK_MS, 'price sent early');
         r.prices[d.i] = d.p;
+        if (d.i === 2 && bought && full === 0) {
+          jobs.push(Promise.all([1, 2].map(() => post('double', { pid, cost: 100 }))).then((a) => {
+            const ok = a.filter((x) => x.code === 200); assert.ok(ok.length <= 1, 'doubled twice');
+            if (ok[0]) { bal -= 100; held = ok[0].open.held; assert.equal(ok[0].open.bet, 200); assert.ok(held > 100 && held < 400); }
+          }));
+        }
         if (d.i === 5 && bought && full === 0) {
           sold = true;
+          await Promise.all(jobs);
           jobs.push(Promise.all([1, 2, 3].map(() => post('sell', { pid }))).then((a) => {
             const ok = a.filter((x) => x.code === 200); assert.ok(ok.length <= 1, 'sold twice');
-            if (ok[0]) { bal += ok[0].last.pay; assert.equal(ok[0].bal, bal); assert.equal(ok[0].last.pay, Math.floor(100 * ok[0].last.x)); }
+            if (ok[0]) { bal += ok[0].last.pay; assert.equal(ok[0].bal, bal); assert.equal(ok[0].last.pay, Math.floor(held * ok[0].last.x)); }
           }));
           jobs.push(post('buy', { pid, round: r.id, bet: 100 }).then((x) => assert.equal(x.code, 400)));
         }
@@ -60,7 +67,7 @@ test('live rounds: no leaks, no double sells, no fake balances', { timeout: 240_
         assert.equal(sha256Hex(d.seed), r.commit, 'fingerprint changed');
         const b = buildRound(d.seed);
         assert.equal(b.end, d.i); assert.deepEqual(b.prices.map(show), r.prices);
-        if (d.kind === 'moon' && bought && !sold) bal += Math.floor(100 * show(b.prices.at(-1)));
+        if (d.kind === 'moon' && bought && !sold) bal += Math.floor(held * show(b.prices.at(-1)));
         assert.equal((await post('sell', { pid })).code, 400, 'sold after the rug');
         assert.equal((await post('me', { pid })).bal, bal);
         if (++full === 2) break outer;

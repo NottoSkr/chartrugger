@@ -14,11 +14,12 @@ if (!await tx('open', op, c.open(op.key, n, fp))) process.exit(1);
 for (let k = 0; k < 40 && (t = await er.table()).status !== 'buying'; k++) await sleep(150);
 console.log('status', t.status, 'vrf', t.vrf);
 await tx('buy', me, c.buy(me.key, n, 100));
-const r = buildRound(createHash('sha256').update(Buffer.concat([key, Buffer.from(t.vrf, 'hex')])).digest('hex'));
-console.log('ends', r.kind, 'at', r.end);
-await tx('early tick (should fail)', op, c.tick(op.key, n, 1, 100));
+await tx('early start (should fail)', op, c.start(op.key, n));
 await sleep(6000);
-for (let i = 1; i < Math.min(r.end, 9); i++) { await tx('tick ' + i, op, c.tick(op.key, n, i, Math.round(show(r.prices[i]) * 100))); if (i === 5) { await tx('sell', me, c.sell(me.key, n)); await tx('sell again (should fail)', me, c.sell(me.key, n)); } }
+await tx('start', op, c.start(op.key, n)); t = await er.table();
+const r = buildRound(createHash('sha256').update(Buffer.concat([key, Buffer.from(t.vrf, 'hex')])).digest('hex'), t.buys);
+console.log('crowd', t.buys, 'ends', r.kind, 'at', r.end);
+for (let i = 1; i < Math.min(r.end, 9); i++) { await tx('tick ' + i, op, c.tick(op.key, n, i, Math.round(show(r.prices[i]) * 100))); if (i === 3) { await tx('double', me, c.double(me.key, n, 100)); await tx('same double again (should fail)', me, [...c.double(me.key, n, 100), ...c.double(me.key, n, 100)]); } if (i === 5) { await tx('sell', me, c.sell(me.key, n)); await tx('sell again (should fail)', me, c.sell(me.key, n)); } }
 if (r.end > 10) await tx('fake early rug (should fail)', op, c.finish(op.key, n, r.end - 1, 0, key));
 await tx('wrong key (should fail)', op, c.finish(op.key, n, r.end, 0, mac('x')));
 await tx('finish', op, c.finish(op.key, n, r.end, r.kind === 'moon' ? Math.round(show(r.prices.at(-1)) * 100) : 0, key));

@@ -18,9 +18,14 @@ Built for Solana Blitz v11, "Play the Market".
 | Table | [`DAAxhdrfhzNtCkAuU2fAMKaHt1PT56eo5icXntLPLGcd`](https://explorer.solana.com/address/DAAxhdrfhzNtCkAuU2fAMKaHt1PT56eo5icXntLPLGcd?cluster=devnet) |
 | Rollup | `https://devnet-us.magicblock.app` |
 
+## Doubling down and crowds
+
+- **2×** while you're in adds the same chips again at the current price. Your entry line moves to your average.
+- **More people in means longer rounds and a higher top.** Each extra person cuts the rug risk by 5%, down to 55% with 10 in, and slows the climb by exactly as much. The top goes from 100x to 1,000x. The program uses the same numbers when it checks the rug.
+
 ## Is it fair?
 
-- **No plan beats another.** On every tick, the average climb exactly pays for the chance of a rug on that tick. The only edge is a 3% chance of an instant rug, so players get back 97% on average. `npm test` checks this with 60,000 rounds and 8 strategies.
+- **No plan beats another.** On every tick, the average climb exactly pays for the chance of a rug on that tick. The only edge is a 3% chance of an instant rug, so players get back 97% on average. `npm test` checks this with up to 60,000 rounds for each of 3 crowd sizes, and 9 strategies including doubling down.
 - **The rug can't be faked.** The server posts its key's fingerprint before it knows MagicBlock's randomness. To end a round it must show the key, and the program re-runs the rug check for every tick. End it one tick early or late and the transaction fails.
 - **Anyone can check a round.** Tap a past round and the browser rebuilds the chart from the key and the randomness.
 
