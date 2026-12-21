@@ -17,6 +17,6 @@ export const BRANDS = {
     floor: 'wax',
     boom: 'brands/cfb/boom.mp4',  // plays over the chart when it crashes
     note: 'Made by the creator of $CFB. The chips here are free, have no cash value, and are not $CFB.',
-    links: [['Website', 'https://candlefartboom.vision'], ['Telegram', 'https://t.me/candlefartboom1']],
+    links: [['Website', 'https://candlefartboom.vision'], ['Telegram', 'https://t.me/candlefartboom1'], ['$CFB on Jupiter', 'https://jup.ag/tokens/8kEE62aCgyRnPTSuqSxZM8jK6TMyi6FPmW3ACKxhjupx']],
   },
 };
