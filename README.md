@@ -63,3 +63,7 @@ No packages to install. Needs Node 20 or newer.
 - `lib/game.js`: practice buying, selling, balances
 - `lib/store.js`: sells feed and leaderboard
 - `api/`: what the browser talks to
+
+## Community versions
+
+Same game and same live chart, with a community's own look, words and links. See `public/brands.js`, then run `node scripts/brand.mjs`. First one: `/cfb`.

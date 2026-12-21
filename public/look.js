@@ -25,7 +25,7 @@ const imgs = {};
 export function mascot(th, hat) {
   const k = th.id + (hat || '');
   if (!imgs[k]) {
-    const [x, y, r] = th.hat, i = imgs[k] = new Image();
+    const [x, y, r] = th.hat || [], i = imgs[k] = new Image();
     i.src = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="168" height="168" viewBox="-2 -6 70 70">${th.art}${hat ? `<g transform="translate(${x} ${y}) rotate(${r})">${HATS[hat]}</g>` : ''}</svg>`);
   }
   return imgs[k];
