@@ -8,7 +8,7 @@ const [BUFFER, RECORD, META] = ['Hv9ob8aCD7ykBmrffgvfKnYmEfSs3vqnvag2a5KQ2ovv', 
 const DLP = 'DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh';
 const w = await wallet(Uint8Array.from(JSON.parse(readFileSync(homedir() + '/.config/solana/id.json')).slice(0, 32)));
 const sol = rpc(SOLANA), R = (key, wr = false) => ({ key, w: wr });
-const go = async (name, ixs) => { const s = await sol.send(w, ixs, { preflight: true }).catch((e) => { console.error(name, e.message, JSON.stringify(e.data?.logs)); process.exit(1); }); await sol.confirm(s, 40_000); console.log(name, s); };
+const go = async (name, ixs) => { const s = await sol.send(w, ixs, { preflight: true }).catch((e) => { console.error(name, e.message, JSON.stringify(e.data?.logs)); process.exit(1); }); await sol.confirm(s, 40_000, 2500); console.log(name, s); };
 const info = (await sol.call('getAccountInfo', [TABLE, { encoding: 'base64', commitment: 'confirmed' }])).value;
 if (!info) await go('initialize', [ix('initialize', [{ key: w.key, signer: true, w: true }, R(TABLE, true), R(PROGRAM), R(PROGRAM_DATA), R(SYSTEM)], unb58(process.env.OPERATOR))]);
 if (info?.owner === DLP) console.log('already on MagicBlock');

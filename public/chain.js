@@ -99,9 +99,9 @@ export function rpc(url) {
     return sig;
   };
   // Waits for the result. Throws { code } when the program said no.
-  const confirm = async (sig, ms = 6000) => {
+  const confirm = async (sig, ms = 6000, every = 40) => {
     const stop = Date.now() + ms;
-    for (let wait = 40; Date.now() < stop; wait = Math.min(300, wait * 1.5)) {
+    for (let wait = every; Date.now() < stop; wait = Math.max(every, Math.min(300, wait * 1.5))) {
       const v = (await call('getSignatureStatuses', [[sig]])).value[0];
       if (v) {
         if (v.err) throw Object.assign(new Error('Transaction failed: ' + JSON.stringify(v.err)), { code: v.err.InstructionError?.[1]?.Custom, err: v.err });
