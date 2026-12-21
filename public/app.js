@@ -401,7 +401,7 @@ function frame(t) {
   // where people sold
   const place = (s) => [X(0) - sw / 2 + (s.i / TPC) * sw, Y(s.x)];
   for (const s of crowd.sells) { if (s.name === me?.name) continue; const [x, y] = place(s); if (x < 0) continue; g.fillStyle = C.ink; g.strokeStyle = C.card; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill(); g.stroke(); }
-  if (sold?.i) { const [x, y] = place(sold); if (x > -20) { g.fillStyle = C.gold; g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x - 6, y - 15); g.lineTo(x + 6, y - 15); g.fill(); g.font = '700 15px BC,sans-serif'; g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = C.card; const ty = Math.max(12, y - 25), tx = Math.max(34, x); g.strokeText('You sold', tx, ty); g.fillText('You sold', tx, ty); } }
+  if (sold?.i && ps.length - 1 - sold.i > TPC * 2) { const [x, y] = place(sold); if (x > -20) { g.fillStyle = C.gold; g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x - 6, y - 15); g.lineTo(x + 6, y - 15); g.fill(); g.font = '700 15px BC,sans-serif'; g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = C.card; const ty = Math.max(12, y - 25), tx = Math.max(34, x); g.strokeText('You sold', tx, ty); g.fillText('You sold', tx, ty); } }
   g.restore();
 
   // my entry line
