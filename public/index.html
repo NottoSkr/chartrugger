@@ -46,6 +46,7 @@
       <button class="btn" data-a="double" aria-label="Double the bet">2×</button>
       <button class="btn" data-a="max">Max</button>
     </div>
+    <button id="double" class="btn" hidden></button>
     <button id="go" disabled>Connecting…</button>
     <p id="toast" role="alert"></p>
   </section>
@@ -72,9 +73,10 @@
     <li><b>Buy in</b> before the chart opens. Everyone gets in at 1.00x.</li>
     <li><b>Watch it move.</b> It dips and fakes you out, but it mostly climbs.</li>
     <li><b>Sell</b> any time. Your chips × the price at that second is what you get.</li>
+    <li><b>Double down</b> with 2× while you're in. It adds the same chips again at the current price.</li>
     <li><b>Don't get rugged.</b> At some random moment it drops to zero, and anyone still in loses their bet.</li>
   </ol>
-  <p>If it hits 100x, everyone still in gets sold automatically.</p>
+  <p><b>Bigger crowds run longer.</b> With one person in, the top is 100x. Each extra person makes rounds last longer and raises the top, up to 1,000x with 10 or more. If it hits the top, everyone still in gets sold there automatically.</p>
   <h3>Is it rigged?</h3>
   <p>Before you buy, the game locks its secret key and MagicBlock adds randomness nobody controls. The Solana program only lets a round end on the exact tick those two decided. Tap any past round at the top to check it yourself. On average, players get back 97 of every 100 chips bet, whatever plan they use.</p>
   <button class="btn full" data-close>Got it</button>
